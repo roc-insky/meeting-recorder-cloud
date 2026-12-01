@@ -8,12 +8,136 @@
 // Node 22 / evergreen browser compatible: DOM, fetch, AbortController only.
 
 import { createCloudSession } from "./session.mjs";
+import { createAccountLogoutButton, renderMemberAccount } from "./account.mjs";
 import { LOGIN_PATH, renderLoginGate } from "./gate.mjs";
 
 const SESSION_PATH = "/api/cloud/auth/session";
 const MEETINGS_PATH = "/api/cloud/meetings?limit=20";
 
 const KIND_LABELS = Object.freeze({ note: "笔记", highlight: "重点", comment: "注释" });
+// When one segment carries several kinds, its row tint follows the first of these.
+const KIND_PRIORITY = Object.freeze(["highlight", "comment", "note"]);
+const SVG_NS = "http://www.w3.org/2000/svg";
+// 16x16 stroke icons; one distinct shape per annotation kind.
+const KIND_ICON_PATHS = Object.freeze({
+  note: "M4 2h6l3 3v9H4z M10 2v3h3 M6 8h5 M6 11h5",
+  highlight: "M8 1.8l1.9 4 4.3.5-3.2 2.9.9 4.3L8 11.3 4.1 13.5l.9-4.3L1.8 6.3l4.3-.5z",
+  comment: "M2.5 3h11v7.5H8l-3 2.5v-2.5H2.5z M5.5 6h5 M5.5 8h3",
+});
+
+function kindIcon(doc, kind) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", KIND_ICON_PATHS[kind] || KIND_ICON_PATHS.note);
+  svg.append(path);
+  return svg;
+}
+
+// The same speaker pausing longer than this starts a new turn.
+export const TURN_MAX_GAP_MS = 5000;
+
+function joinTurnText(left, right) {
+  if (!left) return right;
+  if (!right) return left;
+  // Latin/digit runs need a space where two recognizer pieces meet; CJK does not.
+  return /[A-Za-z0-9]$/.test(left) && /^[A-Za-z0-9]/.test(right) ? left + " " + right : left + right;
+}
+
+// Fold the recognizer's fine-grained segments into conversation turns: one
+// entry per uninterrupted stretch of a single speaker. Display-only; the
+// stored segments are never changed.
+export function groupTurns(segments) {
+  const ordered = (Array.isArray(segments) ? segments : [])
+    .filter((segment) => segment && typeof segment === "object" && Number.isFinite(Number(segment.start_ms)))
+    .map((segment, index) => ({ segment, index }))
+    .sort((a, b) => Number(a.segment.start_ms) - Number(b.segment.start_ms) || a.index - b.index);
+  const turns = [];
+  let current = null;
+  for (const { segment } of ordered) {
+    const text = typeof segment.text === "string" ? segment.text.trim() : "";
+    if (!text) continue;
+    const start = Number(segment.start_ms);
+    const rawEnd = Number(segment.end_ms);
+    const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start;
+    const speaker = segment.speaker_id || null;
+    if (current && current.speaker_id === speaker && start - current.end_ms <= TURN_MAX_GAP_MS) {
+      current.end_ms = Math.max(current.end_ms, end);
+      current.text = joinTurnText(current.text, text);
+      current.segments.push(segment);
+    } else {
+      current = { speaker_id: speaker, start_ms: start, end_ms: end, text, segments: [segment] };
+      turns.push(current);
+    }
+  }
+  return turns;
+}
+
+// Index of the segment an offset belongs to: the one containing it, else the
+// nearest earlier one, else the first. Mirrors segmentForOffset() in the DOM.
+export function segmentIndexForOffset(segments, offsetMs) {
+  let nearest = -1;
+  let first = -1;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment || typeof segment !== "object") continue;
+    if (first === -1) first = index;
+    const start = Number(segment.start_ms);
+    if (!Number.isFinite(start)) continue;
+    const rawEnd = Number(segment.end_ms);
+    const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start + 1;
+    if (offsetMs >= start && offsetMs < end) return index;
+    if (start <= offsetMs) nearest = index;
+  }
+  return nearest !== -1 ? nearest : first;
+}
+
+function annotationsBySegment(segments, annotations) {
+  const map = new Map();
+  for (const annotation of Array.isArray(annotations) ? annotations : []) {
+    if (!annotation || !KIND_LABELS[annotation.kind]) continue;
+    const offset = Number(annotation.offset_ms);
+    if (!Number.isFinite(offset) || offset < 0) continue;
+    const index = segmentIndexForOffset(segments, offset);
+    if (index === -1) continue;
+    if (!map.has(index)) map.set(index, []);
+    map.get(index).push(annotation);
+  }
+  return map;
+}
+
+function segmentMarks(doc, annotations) {
+  const marks = el(doc, "span", { className: "segment-marks" });
+  const ordered = annotations
+    .slice()
+    .sort((a, b) => KIND_PRIORITY.indexOf(a.kind) - KIND_PRIORITY.indexOf(b.kind));
+  for (const annotation of ordered) {
+    const label = KIND_LABELS[annotation.kind];
+    const text = typeof annotation.text === "string" ? annotation.text : "";
+    const mark = el(doc, "button", {
+      className: "segment-mark segment-mark--" + annotation.kind,
+      attrs: {
+        type: "button",
+        "data-testid": "segment-mark",
+        "data-kind": annotation.kind,
+        "data-annotation-id": annotation.id,
+        title: label + "：" + text,
+        "aria-label": "查看" + label + "：" + text,
+      },
+    });
+    mark.append(kindIcon(doc, annotation.kind));
+    marks.append(mark);
+  }
+  return marks;
+}
 const STATUS_LABELS = Object.freeze({
   complete: "最终稿",
   completed_with_warnings: "有警告",
@@ -469,9 +593,15 @@ function buildHistoryPanel(doc, state) {
       className: "history-list",
       attrs: { "data-testid": "history-list" },
     });
+    const recording = normalizeRecording(state.recording);
     for (const meeting of items) {
       if (!meeting || typeof meeting !== "object") continue;
       const viewed = state.meeting && meeting.id === state.meeting.id;
+      const title = meeting.title || meeting.id;
+      // 录音中的会议仍可改名，但不能删除：删除会释放正在写入的租约和分片。
+      const deleteBlocked =
+        recording.active &&
+        (!recording.activeMeetingId || recording.activeMeetingId === meeting.id);
       const button = el(doc, "button", {
         className: "history-item",
         attrs: {
@@ -481,7 +611,7 @@ function buildHistoryPanel(doc, state) {
           "aria-current": viewed ? "true" : null,
         },
         children: [
-          el(doc, "span", { className: "history-title", text: meeting.title || meeting.id }),
+          el(doc, "span", { className: "history-title", text: title }),
           el(doc, "span", {
             className: "history-meta",
             children: [
@@ -494,7 +624,44 @@ function buildHistoryPanel(doc, state) {
           }),
         ],
       });
-      list.append(el(doc, "li", { children: [button] }));
+      const actions = el(doc, "div", {
+        className: "history-actions",
+        attrs: { "data-testid": "history-actions" },
+        children: [
+          el(doc, "button", {
+            className: "history-action",
+            text: "编辑",
+            attrs: {
+              type: "button",
+              "data-testid": "history-edit",
+              "data-meeting-id": meeting.id,
+              "aria-label": "编辑会议标题：" + title,
+            },
+          }),
+          el(doc, "button", {
+            className: "history-action history-action--danger",
+            text: "删除",
+            attrs: {
+              type: "button",
+              "data-testid": "history-delete",
+              "data-meeting-id": meeting.id,
+              "aria-label": "删除会议：" + title,
+              title: deleteBlocked ? "录音进行中，不能删除" : null,
+            },
+            disabled: deleteBlocked,
+          }),
+        ],
+      });
+      list.append(
+        el(doc, "li", {
+          className: "history-row",
+          attrs: {
+            "data-testid": "history-row",
+            "data-meeting-id": meeting.id,
+          },
+          children: [button, actions],
+        }),
+      );
     }
     body.append(list);
   }
@@ -630,7 +797,7 @@ function buildTranscriptPanel(doc, state) {
       "aria-label": "文字稿内容",
     },
   });
-  const segments = Array.isArray(transcript.segments) ? transcript.segments : [];
+  const segments = groupTurns(transcript.segments);
   if (segments.length === 0) {
     scroller.append(
       el(doc, "p", {
@@ -644,12 +811,23 @@ function buildTranscriptPanel(doc, state) {
       className: "transcript-list",
       attrs: { "data-testid": "transcript-list" },
     });
-    for (const segment of segments) {
-      if (!segment || typeof segment !== "object") continue;
+    const marked = annotationsBySegment(segments, state.annotations);
+    for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+      const segment = segments[segmentIndex];
       const speaker = speakerFor(transcript, segment.speaker_id);
+      const segmentAnnotations = marked.get(segmentIndex) || [];
+      const dominant = KIND_PRIORITY.find((kind) =>
+        segmentAnnotations.some((annotation) => annotation.kind === kind),
+      );
       const row = el(doc, "li", {
         className: "segment",
-        attrs: { "data-testid": "transcript-segment" },
+        attrs: {
+          "data-testid": "transcript-segment",
+          "data-start-ms": segment.start_ms,
+          "data-end-ms": segment.end_ms,
+          "data-segment-count": segment.segments.length,
+          "data-mark": dominant,
+        },
       });
       const seek = el(doc, "button", {
         className: "time-button mono",
@@ -675,10 +853,11 @@ function buildTranscriptPanel(doc, state) {
         heading,
         el(doc, "p", {
           className: "segment-text",
-          text: typeof segment.text === "string" ? segment.text : "",
+          text: segment.text,
         }),
       );
       row.append(seek, body);
+      if (segmentAnnotations.length > 0) row.append(segmentMarks(doc, segmentAnnotations));
       list.append(row);
     }
     scroller.append(list);
@@ -727,9 +906,20 @@ function annotationItem(doc, annotation, state) {
   );
   item.append(
     header,
-    el(doc, "p", {
-      className: "annotation-text",
-      text: typeof annotation.text === "string" ? annotation.text : "",
+    el(doc, "button", {
+      className: "annotation-main",
+      attrs: {
+        type: "button",
+        "data-testid": "annotation-locate",
+        "data-offset-ms": annotation.offset_ms,
+        "aria-label": "在文字稿中定位到 " + offsetText,
+      },
+      children: [
+        el(doc, "span", {
+          className: "annotation-text",
+          text: typeof annotation.text === "string" ? annotation.text : "",
+        }),
+      ],
     }),
   );
   return item;
@@ -767,14 +957,13 @@ function buildAnnotationsPanel(doc, state) {
   );
 
   const annotations = sortedAnnotations(state.annotations);
+  let savedAnnotations;
   if (annotations.length === 0) {
-    body.append(
-      el(doc, "p", {
-        className: "empty-inline",
-        text: "尚无标注。选择会议时间，写下第一条笔记。",
-        attrs: { "data-testid": "annotations-empty" },
-      }),
-    );
+    savedAnnotations = el(doc, "p", {
+      className: "empty-inline",
+      text: "尚无标注。选择会议时间，写下第一条笔记。",
+      attrs: { "data-testid": "annotations-empty" },
+    });
   } else {
     const list = el(doc, "ol", {
       className: "annotation-list",
@@ -783,7 +972,7 @@ function buildAnnotationsPanel(doc, state) {
     for (const annotation of annotations) {
       list.append(annotationItem(doc, annotation, state));
     }
-    body.append(list);
+    savedAnnotations = list;
   }
 
   const formState = state.form || {};
@@ -870,7 +1059,7 @@ function buildAnnotationsPanel(doc, state) {
       text: "标注保存到会议时间轴，不支持编辑或删除；文字稿不支持手工修改。",
     }),
   );
-  body.append(form);
+  body.append(form, savedAnnotations);
   details.append(body);
   return details;
 }
@@ -959,6 +1148,8 @@ export function mountWorkbench(root, options) {
   let abortCurrent = null;
   let lastRenderKey = null;
   let pendingSeekMs = null;
+  let locatedOffsetMs = null;
+  let focusedAnnotationId = null;
   let resumeAfterMetadata = false;
   let pendingWhileDialog = false;
 
@@ -1063,18 +1254,7 @@ export function mountWorkbench(root, options) {
   }
 
   function buildLogoutButton() {
-    const button = el(doc, "button", {
-      className: "account-logout",
-      text: "退出登录",
-      attrs: { type: "button", "data-testid": "logout-button" },
-    });
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try {
-        await client.request("/api/cloud/auth/logout", { method: "POST" });
-      } catch {
-        // 会话可能已经失效，直接回登录门。
-      }
+    return createAccountLogoutButton(doc, client, () => {
       if (typeof settings.onSessionExpired === "function") {
         settings.onSessionExpired();
         return;
@@ -1084,7 +1264,6 @@ export function mountWorkbench(root, options) {
       lastRenderKey = null;
       render();
     });
-    return button;
   }
 
   function updateAccount() {
@@ -1092,9 +1271,7 @@ export function mountWorkbench(root, options) {
     accountEl.replaceChildren();
     const userId = state.session ? state.session.user_id : null;
     if (typeof userId === "string" && userId) {
-      const short = userId.length > 12 ? userId.slice(0, 8) + "…" + userId.slice(-2) : userId;
-      accountEl.append(el(doc, "span", { className: "account-id", text: "账号 " + short }));
-      accountEl.append(buildLogoutButton());
+      renderMemberAccount(accountEl, userId, buildLogoutButton());
     } else if (state.loginRequired) {
       accountEl.append(
         el(doc, "a", {
@@ -1173,6 +1350,7 @@ export function mountWorkbench(root, options) {
   }
 
   function restoreScroll() {
+    if (focusedAnnotationId !== null) paintFocusedAnnotation(focusedAnnotationId);
     const scroller = root.querySelector('[data-testid="transcript-scroll"]');
     if (!scroller) {
       syncBackToLatest();
@@ -1183,7 +1361,74 @@ export function mountWorkbench(root, options) {
     } else {
       scroller.scrollTop = Math.min(scroll.top, scroller.scrollHeight);
     }
+    if (locatedOffsetMs !== null) paintLocatedSegment(locatedOffsetMs);
     scroller.addEventListener("scroll", onScroll, { passive: true });
+    syncBackToLatest();
+  }
+
+  // The segment that contains the offset; gaps and offsets past the end fall
+  // back to the nearest earlier segment so a saved note always lands somewhere.
+  function segmentForOffset(offsetMs) {
+    const nodes = root.querySelectorAll('[data-testid="transcript-segment"]');
+    let nearest = null;
+    let first = null;
+    for (const node of nodes) {
+      if (!first) first = node;
+      const start = Number(node.dataset.startMs);
+      if (!Number.isFinite(start)) continue;
+      const rawEnd = Number(node.dataset.endMs);
+      const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start + 1;
+      if (offsetMs >= start && offsetMs < end) return node;
+      if (start <= offsetMs) nearest = node;
+    }
+    return nearest || first;
+  }
+
+  function paintFocusedAnnotation(annotationId) {
+    let target = null;
+    for (const node of root.querySelectorAll('[data-testid="annotation-item"]')) {
+      const focused = annotationId !== null && node.dataset.annotationId === String(annotationId);
+      node.classList.toggle("is-focused", focused);
+      if (focused) target = node;
+    }
+    return target;
+  }
+
+  // Clicking a mark in the transcript brings the matching right-hand annotation into view.
+  function focusAnnotation(annotationId) {
+    focusedAnnotationId = annotationId;
+    const target = paintFocusedAnnotation(annotationId);
+    if (!target) return;
+    const details = target.closest("details");
+    if (details && !details.open) details.open = true;
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  function paintLocatedSegment(offsetMs) {
+    const target = offsetMs === null ? null : segmentForOffset(offsetMs);
+    for (const node of root.querySelectorAll('[data-testid="transcript-segment"]')) {
+      node.classList.toggle("is-located", node === target);
+    }
+    return target;
+  }
+
+  function locateSegment(offsetMs) {
+    const value = Number(offsetMs);
+    if (!Number.isFinite(value) || value < 0) return;
+    locatedOffsetMs = Math.round(value);
+    const target = paintLocatedSegment(locatedOffsetMs);
+    const scroller = root.querySelector('[data-testid="transcript-scroll"]');
+    if (scroller && target) {
+      const viewport = scroller.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      const top = scroller.scrollTop + (box.top - viewport.top) - Math.round(scroller.clientHeight / 3);
+      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.max(0, Math.min(top, max));
+      scroll.atBottom = false;
+      scroll.top = scroller.scrollTop;
+    }
     syncBackToLatest();
   }
 
@@ -1263,6 +1508,45 @@ export function mountWorkbench(root, options) {
     for (const button of annotationButtons) {
       button.addEventListener("click", () => seek(button.dataset.offsetMs));
     }
+    const marks = root.querySelectorAll('[data-testid="segment-mark"]');
+    for (const mark of marks) {
+      mark.addEventListener("click", (event) => {
+        event.stopPropagation();
+        focusAnnotation(mark.dataset.annotationId);
+      });
+    }
+    const annotationItems = root.querySelectorAll('[data-testid="annotation-item"]');
+    for (const item of annotationItems) {
+      item.addEventListener("click", (event) => {
+        const target = event.target;
+        if (target && typeof target.closest === "function" && target.closest('[data-testid="annotation-seek"]')) {
+          return;
+        }
+        locateSegment(item.dataset.offsetMs);
+      });
+    }
+  }
+
+  function applyLiveOffset(startMs, item) {
+    const value = Number(startMs);
+    if (!Number.isFinite(value) || value < 0) return;
+    state.form.offsetEdited = true;
+    state.form.offset_ms = Math.max(0, Math.round(value));
+    const input = root.querySelector('[data-testid="annotation-offset"]');
+    if (input) input.value = String(state.form.offset_ms);
+    for (const node of root.querySelectorAll('[data-testid="recorder-live-item"]')) {
+      const selected = node === item;
+      node.classList.toggle("is-selected", selected);
+      node.setAttribute("aria-pressed", selected ? "true" : "false");
+    }
+  }
+
+  function onLiveItemClick(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== "function") return;
+    const item = target.closest('[data-testid="recorder-live-item"]');
+    if (!item || !root.contains(item) || item.disabled) return;
+    applyLiveOffset(item.dataset.startMs, item);
   }
 
   function annotationError(problem) {
@@ -1409,6 +1693,14 @@ export function mountWorkbench(root, options) {
     for (const button of historyButtons) {
       button.addEventListener("click", () => selectMeeting(button.dataset.meetingId));
     }
+    const editButtons = root.querySelectorAll('[data-testid="history-edit"]');
+    for (const button of editButtons) {
+      button.addEventListener("click", () => void renameMeeting(button.dataset.meetingId));
+    }
+    const deleteButtons = root.querySelectorAll('[data-testid="history-delete"]');
+    for (const button of deleteButtons) {
+      button.addEventListener("click", () => void deleteMeeting(button.dataset.meetingId));
+    }
     const stopButton = root.querySelector('[data-testid="stop-recording"]');
     if (stopButton) {
       stopButton.addEventListener("click", () => {
@@ -1421,6 +1713,8 @@ export function mountWorkbench(root, options) {
     if (backButton) {
       backButton.addEventListener("click", () => {
         const scroller = root.querySelector('[data-testid="transcript-scroll"]');
+        locatedOffsetMs = null;
+        paintLocatedSegment(null);
         scroll.atBottom = true;
         if (scroller) {
           scroller.scrollTop = scroller.scrollHeight;
@@ -1463,6 +1757,7 @@ export function mountWorkbench(root, options) {
     const controller = new AbortController();
     abortCurrent = () => controller.abort();
     const requestedMeetingId = typeof choices.meetingId === "string" ? choices.meetingId : null;
+    const previousMeetingId = state.meeting ? state.meeting.id : null;
     if (requestedMeetingId && state.meeting && state.meeting.id !== requestedMeetingId) {
       // A failed switch must not leave the previous meeting looking current.
       state.meeting = null;
@@ -1529,6 +1824,14 @@ export function mountWorkbench(root, options) {
         versions.find((version) => version.id === meeting.current_transcript_id) ||
         (meeting.current_transcript_id ? null : versions[0] || null);
 
+      // A highlight and scroll position made in one meeting must not carry over
+      // to another meeting's transcript; a freshly opened meeting starts at latest.
+      if (previousMeetingId !== meeting.id) {
+        locatedOffsetMs = null;
+        focusedAnnotationId = null;
+        scroll.atBottom = true;
+        scroll.top = 0;
+      }
       state.meeting = meeting;
       state.transcripts = versions;
       state.transcript = current;
@@ -1572,6 +1875,111 @@ export function mountWorkbench(root, options) {
     }
   }
 
+  function setMeetingInUrl(meetingId) {
+    try {
+      const url = new URL(win.location ? win.location.href : "http://localhost");
+      if (meetingId) url.searchParams.set("meeting", meetingId);
+      else url.searchParams.delete("meeting");
+      if (win.history && typeof win.history.replaceState === "function") {
+        win.history.replaceState({}, "", url.toString());
+      }
+    } catch {
+      // URL updates are a convenience; the in-memory selection still works.
+    }
+  }
+
+  function historyActionError(problem) {
+    if (problem && problem.status === 401) return "登录已过期，请刷新页面后重试。";
+    if (problem && problem.status === 404) return "会议不存在或已被删除。";
+    return "操作失败，请稍后重试。";
+  }
+
+  async function renameMeeting(meetingId) {
+    const meeting = state.history.find((item) => item && item.id === meetingId);
+    if (!meeting || typeof win.prompt !== "function") return;
+    const currentTitle = meeting.title || meeting.id;
+    const answer = win.prompt("修改会议标题", currentTitle);
+    if (answer === null) return;
+    const title = answer.trim();
+    if (title === currentTitle) return;
+    if (title.length === 0 || title.length > 200) {
+      if (typeof win.alert === "function") win.alert("会议标题需为 1–200 字。");
+      return;
+    }
+    try {
+      const updated = await client.request(
+        "/api/cloud/meetings/" + encodeURIComponent(meetingId),
+        { method: "PATCH", body: { title } },
+      );
+      if (destroyed) return;
+      const nextTitle = updated && typeof updated.title === "string" ? updated.title : title;
+      state.history = state.history.map((item) =>
+        item && item.id === meetingId ? { ...item, ...(updated || {}), title: nextTitle } : item,
+      );
+      if (state.meeting && state.meeting.id === meetingId) {
+        state.meeting = { ...state.meeting, ...(updated || {}), title: nextTitle };
+      }
+      lastRenderKey = null;
+      render();
+    } catch (problem) {
+      if (!destroyed && typeof win.alert === "function") {
+        win.alert("无法保存标题：" + historyActionError(problem));
+      }
+    }
+  }
+
+  async function deleteMeeting(meetingId) {
+    const meeting = state.history.find((item) => item && item.id === meetingId);
+    if (!meeting) return;
+    const recording = normalizeRecording(state.recording);
+    if (recording.active && (!recording.activeMeetingId || recording.activeMeetingId === meetingId)) {
+      return;
+    }
+    const label = meeting.title || meeting.id;
+    if (typeof win.confirm === "function") {
+      const confirmed = win.confirm(
+        "确定删除会议「" + label + "」？会议记录及相关文件将被删除，且无法恢复。",
+      );
+      if (!confirmed) return;
+    }
+    try {
+      await client.request("/api/cloud/meetings/" + encodeURIComponent(meetingId), {
+        method: "DELETE",
+      });
+    } catch (problem) {
+      if (!destroyed && typeof win.alert === "function") {
+        win.alert("无法删除会议：" + historyActionError(problem));
+      }
+      return;
+    }
+    if (destroyed) return;
+    const wasCurrent = Boolean(state.meeting && state.meeting.id === meetingId);
+    const remaining = state.history.filter((item) => !item || item.id !== meetingId);
+    state.history = remaining;
+    if (!wasCurrent) {
+      lastRenderKey = null;
+      render();
+      return;
+    }
+    if (settings.initialMeetingId === meetingId) settings.initialMeetingId = null;
+    if (remaining.length === 0) {
+      setMeetingInUrl(null);
+      state.meeting = null;
+      state.transcript = null;
+      state.transcripts = [];
+      state.annotations = [];
+      state.audioUrl = null;
+      state.loading = false;
+      state.error = null;
+      lastRenderKey = null;
+      render();
+      return;
+    }
+    const next = remaining[0];
+    setMeetingInUrl(next.id);
+    void load({ meetingId: next.id });
+  }
+
   function selectMeeting(meetingId) {
     if (typeof meetingId !== "string" || meetingId.length === 0) return;
     if (state.meeting && meetingId === state.meeting.id) return;
@@ -1591,6 +1999,7 @@ export function mountWorkbench(root, options) {
   win.addEventListener("workbench:recording", onRecording);
   win.addEventListener("workbench:refresh", onRefresh);
   win.addEventListener("resize", applyWideDetails);
+  root.addEventListener("click", onLiveItemClick);
 
   void load({
     meetingId: typeof settings.initialMeetingId === "string" ? settings.initialMeetingId : null,
@@ -1608,6 +2017,7 @@ export function mountWorkbench(root, options) {
       win.removeEventListener("workbench:recording", onRecording);
       win.removeEventListener("workbench:refresh", onRefresh);
       win.removeEventListener("resize", applyWideDetails);
+      root.removeEventListener("click", onLiveItemClick);
       dialogHandlers();
       try {
         if (dialog && dialog.open) dialog.close();

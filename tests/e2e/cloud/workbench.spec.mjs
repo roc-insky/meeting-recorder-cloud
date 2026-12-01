@@ -107,6 +107,8 @@ async function mockApi(page, options = {}) {
     audioRequests: 0,
     listRequests: 0,
     sessionRequests: 0,
+    renameRequests: [],
+    deleteRequests: [],
     nextAnnotationId: 1,
   };
 
@@ -151,6 +153,37 @@ async function mockApi(page, options = {}) {
     const meeting = state.meetings.find((item) => item.id === meetingId);
     if (!meeting) {
       await json(route, { code: "not_found" }, 404);
+      return;
+    }
+
+    const meetingPath = "/api/cloud/meetings/" + encodeURIComponent(meetingId);
+    if (method === "PATCH" && path === meetingPath) {
+      if (request.headers()["x-csrf-token"] !== CSRF_TOKEN) {
+        await json(route, { code: "csrf_failed" }, 403);
+        return;
+      }
+      const payload = JSON.parse(request.postData() ?? "{}");
+      const title = String(payload.title ?? "").trim();
+      if (title.length < 1 || title.length > 200) {
+        await json(route, { code: "invalid_title" }, 400);
+        return;
+      }
+      meeting.title = title;
+      state.renameRequests.push({ id: meetingId, title });
+      await json(route, meeting);
+      return;
+    }
+
+    if (method === "DELETE" && path === meetingPath) {
+      if (request.headers()["x-csrf-token"] !== CSRF_TOKEN) {
+        await json(route, { code: "csrf_failed" }, 403);
+        return;
+      }
+      state.deleteRequests.push(meetingId);
+      state.meetings = state.meetings.filter((item) => item.id !== meetingId);
+      delete state.transcripts[meetingId];
+      state.annotations = state.annotations.filter((annotation) => annotation.meeting_id !== meetingId);
+      await route.fulfill({ status: 204, body: "" });
       return;
     }
 
@@ -429,13 +462,179 @@ test("history selection changes the viewed transcript but not the active recordi
   expect(state.meetings.length).toBe(2);
 });
 
+test("history actions appear on hover and focus, and edit saves the new title", async ({ page }) => {
+  const state = await mockApi(page);
+  await openWorkbench(page);
+
+  const row = page.getByTestId("history-row").first();
+  const actions = row.getByTestId("history-actions");
+  await expect(actions).toHaveCSS("opacity", "0");
+
+  await row.getByTestId("history-item").focus();
+  await expect(actions).toHaveCSS("opacity", "1");
+
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await expect(actions).toHaveCSS("opacity", "0");
+  await row.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("prompt");
+    expect(dialog.message()).toBe("修改会议标题");
+    await dialog.accept("预算复盘");
+  });
+  await row.getByTestId("history-edit").click();
+
+  await expect(row.locator(".history-title")).toHaveText("预算复盘");
+  await expect(page.getByTestId("transcript-panel").getByRole("heading", { level: 2 })).toHaveText("预算复盘");
+  await expect(page.getByTestId("history-item").first()).toHaveAttribute("aria-current", "true");
+  expect(state.renameRequests).toEqual([{ id: "m1", title: "预算复盘" }]);
+});
+
+test("history actions float over the title instead of reserving width", async ({ page }, testInfo) => {
+  const longTitle = "第三季度预算复盘与下一年度资源规划评审会议";
+  await mockApi(page, { meetings: [makeMeeting({ title: longTitle }), makeMeeting({ id: "m2", title: "周会复盘", mode: "mic" })] });
+  await openWorkbench(page);
+
+  const row = page.getByTestId("history-row").first();
+  const title = row.locator(".history-title");
+  const actions = row.getByTestId("history-actions");
+  await row.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
+  await expect(title).toHaveCSS("padding-right", "0px");
+
+  const titleBox = await title.boundingBox();
+  const itemBox = await row.getByTestId("history-item").boundingBox();
+  const actionsBox = await actions.boundingBox();
+  // 标题几乎占满条目内容宽度（不再为按钮预留 ~92px）。
+  expect(titleBox.width).toBeGreaterThan(itemBox.width - 24);
+  // 按钮悬浮在标题右端之上，而不是把标题挤窄。
+  expect(actionsBox.x).toBeLessThan(titleBox.x + titleBox.width);
+
+  await page.getByTestId("workbench-rail").screenshot({ path: testInfo.outputPath("history-hover.png") });
+});
+
+test("deleting the current meeting confirms, switches to the next one, and updates the URL", async ({ page }) => {
+  const state = await mockApi(page);
+  await openWorkbench(page);
+
+  const row = page.getByTestId("history-row").first();
+  await row.hover();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("confirm");
+    expect(dialog.message()).toContain("产品评审");
+    await dialog.accept();
+  });
+  await row.getByTestId("history-delete").click();
+
+  await expect(page.getByTestId("history-item")).toHaveCount(1);
+  await expect(page.getByTestId("transcript-panel").getByRole("heading", { level: 2 })).toHaveText("周会复盘");
+  await expect(page.getByTestId("audio-player")).toHaveAttribute("src", "/api/cloud/meetings/m2/audio");
+  await expect(page).toHaveURL(/[?&]meeting=m2(?:&|$)/);
+  expect(state.deleteRequests).toEqual(["m1"]);
+});
+
+test("deleting the only meeting returns to the empty state and drops the URL meeting", async ({ page }) => {
+  const state = await mockApi(page, {
+    meetings: [makeMeeting()],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  await openWorkbench(page);
+
+  const row = page.getByTestId("history-row").first();
+  await row.hover();
+  page.once("dialog", (dialog) => dialog.accept());
+  await row.getByTestId("history-delete").click();
+
+  await expect(page.getByTestId("empty-state")).toBeVisible();
+  await expect(page.getByTestId("history-item")).toHaveCount(0);
+  await expect(page.getByTestId("transcript-panel")).toHaveCount(0);
+  await expect(page).not.toHaveURL(/[?&]meeting=/);
+  expect(state.deleteRequests).toEqual(["m1"]);
+});
+
+test("the delete action is disabled for the meeting that is recording", async ({ page }) => {
+  await mockApi(page);
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("workbench:recording", {
+        detail: {
+          captureRunning: true,
+          activeMeetingId: "m1",
+          capture: { state: "recording" },
+          tracks: [{ id: "mic", source: "mic", readyState: "live" }],
+        },
+      }),
+    );
+  });
+
+  const row = page.getByTestId("history-row").first();
+  await expect(row.getByTestId("history-delete")).toBeDisabled();
+  await expect(row.getByTestId("history-delete")).toHaveAttribute("title", "录音进行中，不能删除");
+  await expect(page.getByTestId("history-row").nth(1).getByTestId("history-delete")).toBeEnabled();
+});
+
+test("a finalized live line keeps its text inside the clickable button", async ({ page }) => {
+  await page.goto("/tests/browser/cloud/fixture.html");
+  const built = await page.evaluate(async () => {
+    const mod = await import("/web/cloud/recorder.mjs");
+    const li = mod.buildLiveItem(document, "实时句子", 6500);
+    return { html: li.outerHTML, button: li.querySelector("button")?.textContent ?? null };
+  });
+  // 曾经把 { children: [button] } 传给 el()，li 建出来是空的：定稿整句都不显示。
+  expect(built.button).toBe("[00:06] 实时句子");
+  expect(built.html).toContain('data-testid="recorder-live-item"');
+  expect(built.html).toContain('data-start-ms="6500"');
+});
+
+test("clicking a live transcript line fills the annotation offset without seeking audio", async ({ page }) => {
+  await mockApi(page);
+  await openWorkbench(page);
+  await expect(page.getByTestId("annotation-offset")).toBeVisible();
+
+  await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="recorder-live-card"]');
+    const list = document.querySelector('[data-testid="recorder-live-list"]');
+    card.hidden = false;
+    list.replaceChildren();
+    for (const startMs of [6500, 7200]) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "recorder-live-item";
+      item.dataset.testid = "recorder-live-item";
+      item.dataset.startMs = String(startMs);
+      item.setAttribute("aria-pressed", "false");
+      item.textContent = "[" + Math.floor(startMs / 1000) + "s] 实时句子";
+      const row = document.createElement("li");
+      row.append(item);
+      list.append(row);
+    }
+  });
+
+  const items = page.getByTestId("recorder-live-item");
+  await items.first().click();
+
+  await expect(page.getByTestId("annotation-offset")).toHaveValue("6500");
+  await expect(items.first()).toHaveAttribute("aria-pressed", "true");
+  await expect(items.first()).toHaveClass(/is-selected/);
+  await expect(items.nth(1)).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => document.querySelector('[data-testid="audio-player"]').currentTime)).toBe(0);
+
+  await items.nth(1).click();
+  await expect(page.getByTestId("annotation-offset")).toHaveValue("7200");
+  await expect(items.first()).toHaveAttribute("aria-pressed", "false");
+  await expect(items.first()).not.toHaveClass(/is-selected/);
+  await expect(items.nth(1)).toHaveAttribute("aria-pressed", "true");
+});
+
 test("manual scroll does not follow the tail until asked", async ({ page }) => {
   const segments = Array.from({ length: 40 }, (_, index) => ({
     id: "s" + index,
     start_ms: index * 2000,
     end_ms: index * 2000 + 1800,
     text: "第 " + (index + 1) + " 段：这一段足够长，用来撑出可滚动的文字稿区域。",
-    speaker_id: "spk1",
+    speaker_id: index % 2 === 0 ? "spk1" : "spk2",
     track_id: "mic",
   }));
   await page.setViewportSize({ width: 375, height: 600 });
@@ -563,6 +762,236 @@ test("annotation form rejects invalid input without a network call", async ({ pa
   expect(state.annotationRequests).toEqual([]);
 });
 
+test("saved annotations sit below the annotation form", async ({ page }) => {
+  await mockApi(page);
+  await openWorkbench(page);
+  await expect(page.getByTestId("annotations-panel")).toBeVisible();
+
+  const order = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="annotations-panel"]');
+    const form = panel.querySelector('[data-testid="annotation-form"]');
+    const list = panel.querySelector('[data-testid="annotation-list"]');
+    return {
+      items: document.querySelectorAll('[data-testid="annotation-item"]').length,
+      formBeforeList: Boolean(
+        form && list && (form.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      ),
+    };
+  });
+  expect(order.items).toBe(1);
+  expect(order.formBeforeList).toBe(true);
+});
+
+test("the empty annotation hint also sits below the annotation form", async ({ page }) => {
+  await mockApi(page, { annotations: [] });
+  await openWorkbench(page);
+  await expect(page.getByTestId("annotations-panel")).toBeVisible();
+
+  const order = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="annotations-panel"]');
+    const form = panel.querySelector('[data-testid="annotation-form"]');
+    const empty = panel.querySelector('[data-testid="annotations-empty"]');
+    return Boolean(
+      form && empty && (form.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    );
+  });
+  expect(order).toBe(true);
+});
+
+test("clicking an annotation scrolls the transcript to its segment without seeking audio", async ({ page }) => {
+  const segments = Array.from({ length: 14 }, (_, index) => ({
+    id: "s" + index,
+    start_ms: index * 2000,
+    end_ms: (index + 1) * 2000,
+    text: "第 " + (index + 1) + " 段内容：这是一段足够长的文字，用来把文字稿撑高并验证滚动定位。",
+    speaker_id: index % 2 === 0 ? "spk1" : "spk2",
+    track_id: "mic",
+  }));
+  await mockApi(page, {
+    transcripts: { m1: [makeTranscript({ segments })] },
+    annotations: [{ id: "a1", meeting_id: "m1", offset_ms: 9000, kind: "highlight", text: "重点：预算" }],
+  });
+  await openWorkbench(page);
+
+  const offsetBefore = await page.getByTestId("annotation-offset").inputValue();
+  const audioBefore = await page.evaluate(() => {
+    const audio = document.querySelector('[data-testid="audio-player"]');
+    return { requested: audio.getAttribute("data-requested-offset-ms"), current: audio.currentTime };
+  });
+
+  await page.getByTestId("annotation-item").click();
+
+  const located = page.locator('[data-testid="transcript-segment"][data-start-ms="8000"]');
+  await expect(located).toHaveClass(/is-located/);
+  await expect(page.getByTestId("back-to-latest")).toBeVisible();
+
+  const scroller = await page.getByTestId("transcript-scroll").boundingBox();
+  const segment = await located.boundingBox();
+  expect(segment.y).toBeGreaterThanOrEqual(scroller.y - 1);
+  expect(segment.y + 24).toBeLessThanOrEqual(scroller.y + scroller.height + 1);
+
+  const audioAfter = await page.evaluate(() => {
+    const audio = document.querySelector('[data-testid="audio-player"]');
+    return { requested: audio.getAttribute("data-requested-offset-ms"), current: audio.currentTime };
+  });
+  expect(audioAfter.requested).toBe(audioBefore.requested);
+  expect(audioAfter.current).toBe(audioBefore.current);
+  await expect(page.getByTestId("annotation-offset")).toHaveValue(offsetBefore);
+});
+
+test("switching meetings clears the located highlight and returns to latest", async ({ page }) => {
+  const segments = Array.from({ length: 14 }, (_, index) => ({
+    id: "s" + index,
+    start_ms: index * 2000,
+    end_ms: (index + 1) * 2000,
+    text: "第 " + (index + 1) + " 段内容：这是一段足够长的文字，用来把文字稿撑高并验证滚动定位。",
+    speaker_id: index % 2 === 0 ? "spk1" : "spk2",
+    track_id: "mic",
+  }));
+  await mockApi(page, {
+    meetings: [
+      makeMeeting(),
+      makeMeeting({ id: "m2", title: "周会复盘", mode: "mic", current_transcript_id: "t3" }),
+    ],
+    transcripts: {
+      m1: [makeTranscript({ segments })],
+      m2: [makeTranscript({ id: "t3", meeting_id: "m2", segments: [makeTranscript().segments[0]] })],
+    },
+    annotations: [{ id: "a1", meeting_id: "m1", offset_ms: 9000, kind: "highlight", text: "重点：预算" }],
+  });
+  await openWorkbench(page);
+
+  await page.getByTestId("annotation-item").click();
+  await expect(page.locator('[data-testid="transcript-segment"][data-start-ms="8000"]')).toHaveClass(/is-located/);
+  await expect(page.getByTestId("back-to-latest")).toBeVisible();
+
+  await page.getByTestId("history-item").nth(1).click();
+  await expect(page.getByTestId("history-item").nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(page.getByTestId("transcript-segment")).toHaveCount(1);
+  await expect(page.locator('[data-testid="transcript-segment"].is-located')).toHaveCount(0);
+  await expect(page.getByTestId("back-to-latest")).toBeHidden();
+});
+
+test("annotated transcript segments show a per-kind icon top-right and a per-kind tint", async ({ page }) => {
+  await mockApi(page, {
+    annotations: [
+      { id: "n1", meeting_id: "m1", offset_ms: 500, kind: "note", text: "笔记A" },
+      { id: "h1", meeting_id: "m1", offset_ms: 1500, kind: "highlight", text: "重点B" },
+      { id: "c1", meeting_id: "m1", offset_ms: 1700, kind: "comment", text: "注释C" },
+    ],
+  });
+  await openWorkbench(page);
+
+  const first = page.locator('[data-testid="transcript-segment"][data-start-ms="0"]');
+  const second = page.locator('[data-testid="transcript-segment"][data-start-ms="1000"]');
+  await expect(first.getByTestId("segment-mark")).toHaveCount(1);
+  await expect(first.getByTestId("segment-mark")).toHaveAttribute("data-kind", "note");
+  await expect(second.getByTestId("segment-mark")).toHaveCount(2);
+  await expect(second.getByTestId("segment-mark").nth(0)).toHaveAttribute("data-kind", "highlight");
+  await expect(second.getByTestId("segment-mark").nth(1)).toHaveAttribute("data-kind", "comment");
+
+  // Icons are inline SVG and differ per kind.
+  const icons = await page.evaluate(() => {
+    const out = {};
+    for (const node of document.querySelectorAll('[data-testid="segment-mark"]')) {
+      const svg = node.querySelector("svg");
+      out[node.dataset.kind] = svg ? svg.innerHTML : null;
+    }
+    return out;
+  });
+  expect(icons.note).toBeTruthy();
+  expect(new Set(Object.values(icons)).size).toBe(3);
+
+  // Mark sits in the row's top-right corner.
+  const rowBox = await second.boundingBox();
+  const markBox = await second.getByTestId("segment-mark").last().boundingBox();
+  expect(markBox.x + markBox.width).toBeGreaterThan(rowBox.x + rowBox.width - 16);
+  expect(markBox.x + markBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
+  expect(markBox.y).toBeLessThan(rowBox.y + 12);
+
+  // Rows get kind-specific backgrounds; highlight wins over comment on a shared row.
+  const bg = async (locator) => locator.evaluate((node) => getComputedStyle(node).backgroundColor);
+  const noteBg = await bg(first);
+  const highlightBg = await bg(second);
+  expect(noteBg).not.toBe(highlightBg);
+  await expect(second).toHaveAttribute("data-mark", "highlight");
+  await expect(first).toHaveAttribute("data-mark", "note");
+});
+
+test("a segment without annotations has no marks and the plain background", async ({ page }) => {
+  await mockApi(page, {
+    annotations: [{ id: "n1", meeting_id: "m1", offset_ms: 500, kind: "note", text: "笔记A" }],
+  });
+  await openWorkbench(page);
+  const second = page.locator('[data-testid="transcript-segment"][data-start-ms="1000"]');
+  await expect(second.getByTestId("segment-mark")).toHaveCount(0);
+  await expect(second).not.toHaveAttribute("data-mark", /.+/);
+});
+
+test("clicking a transcript mark focuses the matching annotation on the right", async ({ page }) => {
+  await mockApi(page, {
+    annotations: [
+      { id: "n1", meeting_id: "m1", offset_ms: 500, kind: "note", text: "笔记A" },
+      { id: "h1", meeting_id: "m1", offset_ms: 1500, kind: "highlight", text: "重点B" },
+      { id: "c1", meeting_id: "m1", offset_ms: 1700, kind: "comment", text: "注释C" },
+    ],
+  });
+  await openWorkbench(page);
+
+  const second = page.locator('[data-testid="transcript-segment"][data-start-ms="1000"]');
+  await second.locator('[data-testid="segment-mark"][data-kind="comment"]').click();
+  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="c1"]')).toHaveClass(/is-focused/);
+  await expect(page.locator('[data-testid="annotation-item"].is-focused')).toHaveCount(1);
+  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="c1"]')).toBeInViewport();
+
+  await second.locator('[data-testid="segment-mark"][data-kind="highlight"]').click();
+  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="h1"]')).toHaveClass(/is-focused/);
+  await expect(page.locator('[data-testid="annotation-item"].is-focused')).toHaveCount(1);
+});
+
+test("one speaker's consecutive segments render as a single conversation turn with marks", async ({ page }) => {
+  const piece = (id, start, end, speaker, text) => ({
+    id, start_ms: start, end_ms: end, text, speaker_id: speaker, track_id: "mic",
+  });
+  await mockApi(page, {
+    transcripts: {
+      m1: [
+        makeTranscript({
+          segments: [
+            piece("a1", 0, 1500, "spk1", "大家好，"),
+            piece("a2", 1600, 3000, "spk1", "我们先看预算，"),
+            piece("a3", 3200, 4800, "spk1", "再看排期。"),
+            piece("b1", 5000, 6000, "spk2", "同意。"),
+            piece("a4", 6200, 7000, "spk1", "那就这样。"),
+          ],
+        }),
+      ],
+    },
+    annotations: [{ id: "h1", meeting_id: "m1", offset_ms: 3500, kind: "highlight", text: "重点：排期" }],
+  });
+  await openWorkbench(page);
+
+  const turns = page.getByTestId("transcript-segment");
+  await expect(turns).toHaveCount(3);
+  await expect(turns.nth(0).locator(".segment-text")).toHaveText("大家好，我们先看预算，再看排期。");
+  await expect(turns.nth(0).locator(".speaker")).toHaveText("主持人");
+  await expect(turns.nth(0).getByTestId("segment-seek")).toHaveText("00:00.000");
+  await expect(turns.nth(0)).toHaveAttribute("data-segment-count", "3");
+  await expect(turns.nth(1).locator(".speaker")).toHaveText("发言人 2");
+  await expect(turns.nth(2).locator(".segment-text")).toHaveText("那就这样。");
+
+  // The annotation sits inside the third piece of the first turn, so that turn carries it.
+  await expect(turns.nth(0).getByTestId("segment-mark")).toHaveCount(1);
+  await expect(turns.nth(0)).toHaveAttribute("data-mark", "highlight");
+  await expect(turns.nth(1).getByTestId("segment-mark")).toHaveCount(0);
+
+  // Both directions still work on a merged turn.
+  await page.getByTestId("annotation-item").click();
+  await expect(turns.nth(0)).toHaveClass(/is-located/);
+  await turns.nth(0).getByTestId("segment-mark").click();
+  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="h1"]')).toHaveClass(/is-focused/);
+});
+
 test("stop dialog closes on Escape and returns focus", async ({ page }) => {
   await mockApi(page);
   await openWorkbench(page);
@@ -612,9 +1041,13 @@ test("confirming stop dispatches the host stop event once", async ({ page }) => 
 test("keyboard focus shows a visible focus ring", async ({ page }) => {
   await mockApi(page);
   await openWorkbench(page);
+  // Wait for the loaded workbench so Tab walks the real focus order instead of
+  // the pre-load shell and its repeated body wrap-around.
+  await expect(page.getByTestId("transcript-segment")).toHaveCount(2);
+  await expect(page.getByTestId("annotation-item")).toHaveCount(1);
 
   let reached = false;
-  for (let index = 0; index < 60; index += 1) {
+  for (let index = 0; index < 160; index += 1) {
     await page.keyboard.press("Tab");
     reached = await page.evaluate(
       () => document.activeElement?.getAttribute("data-testid") === "segment-seek",
@@ -640,6 +1073,7 @@ test("dark scheme and reduced motion are honoured", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await mockApi(page);
   await openWorkbench(page);
+  await expect(page.getByTestId("transcript-segment")).toHaveCount(2);
 
   expect(
     await page.evaluate(() => window.matchMedia("(prefers-color-scheme: dark)").matches),

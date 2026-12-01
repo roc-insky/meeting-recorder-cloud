@@ -13,7 +13,8 @@ const LEASE_HEADER = "X-Capture-Lease";
 const HEARTBEAT_MS = 40000;
 const SNAPSHOT_MS = 1000;
 const LIVE_RATE = 16000;
-const LIVE_FLUSH_MS = 1000;
+// 每 400ms 交一次音频：句末定稿后最多再等一拍就能拿到文字，比 1s 更跟手。
+const LIVE_FLUSH_MS = 400;
 const LIVE_PATH = "/api/dev-live";
 
 const ERROR_TEXT = Object.freeze({
@@ -31,6 +32,25 @@ function el(doc, tag, props = {}) {
   if (props.text !== undefined) node.textContent = props.text;
   for (const [key, value] of Object.entries(props.attrs || {})) node.setAttribute(key, value);
   return node;
+}
+
+// 一条定稿：li 里放可点击的按钮（点击把时间写进右侧标注）。
+// 注意按钮必须真正 append 到 li 里；el() 只认 className/text/attrs，不处理 children。
+export function buildLiveItem(doc, text, startMs) {
+  const button = el(doc, "button", {
+    className: "recorder-live-item",
+    text: "[" + clock(startMs / 1000) + "] " + text,
+    attrs: {
+      type: "button",
+      "data-testid": "recorder-live-item",
+      "data-start-ms": String(startMs),
+      "aria-pressed": "false",
+      title: "点击把这句的会议时间填入右侧标注",
+    },
+  });
+  const li = el(doc, "li");
+  li.append(button);
+  return li;
 }
 
 function pad(value) {
@@ -167,14 +187,43 @@ export function mountRecorder(root, options = {}) {
     liveBox.disabled = running;
   }
 
+  // 边说边出的临时文本：始终只保留一条，随识别结果原地更新；整句定稿时自动消失。
+  let livePartialLi = null;
+  let liveFinalStartMs = -1; // 最近一条定稿的起点：更早的迟到草稿直接丢弃
+
+  function setLivePartial(text, startMs) {
+    if (!livePartialLi) {
+      livePartialLi = el(doc, "li", { className: "recorder-live-pending" });
+      liveList.append(livePartialLi);
+    }
+    livePartialLi.textContent = "… " + text;
+    livePartialLi.dataset.startMs = String(startMs);
+    livePartialLi.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function clearLivePartial() {
+    if (livePartialLi) livePartialLi.remove();
+    livePartialLi = null;
+  }
+
   function addLiveText(items) {
+    let added = false;
     for (const item of items || []) {
       if (!item || typeof item.text !== "string" || !item.text) continue;
-      liveList.append(
-        el(doc, "li", { text: "[" + clock(Number(item.start_s) || 0) + "] " + item.text }),
-      );
+      const seconds = Number(item.start_s);
+      const startMs = Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : 0;
+      if (item.partial) {
+        // 定稿先到时，草稿线程还可能把它已经转完的那句补回来：不能再盖住定稿。
+        if (startMs <= liveFinalStartMs) continue;
+        setLivePartial(item.text, startMs);
+        continue;
+      }
+      clearLivePartial();
+      liveFinalStartMs = Math.max(liveFinalStartMs, startMs);
+      liveList.append(buildLiveItem(doc, item.text, startMs));
+      added = true;
     }
-    if (items && items.length) liveList.lastElementChild?.scrollIntoView?.({ block: "nearest" });
+    if (added) liveList.lastElementChild?.scrollIntoView?.({ block: "nearest" });
   }
 
   function emitSnapshot(ctx) {
@@ -248,10 +297,13 @@ export function mountRecorder(root, options = {}) {
         .request(LIVE_PATH + "/" + live.id + "/pcm", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: merged })
         .then((result) => {
           live.modelState = result.model_state;
+          // 这一拍有文字就继续追着取，别等下一块音频才把刚识别好的句子带回来。
+          live.poll = Boolean(result.texts && result.texts.length);
           addLiveText(result.texts);
           updateLiveNote(live);
         })
         .catch((error) => {
+          live.poll = false;
           live.error = error;
           note.textContent = "实时转写出错，录音不受影响：" + describeError(error);
         })
@@ -302,6 +354,7 @@ export function mountRecorder(root, options = {}) {
       note.textContent = "正在完成最后几句的转写…";
       const done = await client.request(LIVE_PATH + "/" + live.id + "/finish", { method: "POST" });
       addLiveText(done.texts);
+      clearLivePartial();
       note.textContent = "实时转写已结束（文字仅显示在此页面，没有保存到云端）。";
     } catch (error) {
       note.textContent = "实时转写收尾失败：" + describeError(error);
@@ -372,6 +425,8 @@ export function mountRecorder(root, options = {}) {
     }
     const ctx = { stream, meetingId: null, leaseToken: null, uploadId: null, rec: null, live: null, heartbeat: null, snapshotTimer: null, startedAt: Date.now() };
     liveList.replaceChildren();
+    clearLivePartial();
+    liveFinalStartMs = -1;
     note.textContent = "";
     liveCard.hidden = !liveBox.checked;
     try {

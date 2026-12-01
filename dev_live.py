@@ -63,8 +63,18 @@ class _Collector:
         self._items: list[dict] = []
 
     def write(self, start_s: float, text: str) -> None:
+        self._append(start_s, text, partial=False)
+
+    def write_partial(self, start_s: float, text: str) -> None:
+        self._append(start_s, text, partial=True)
+
+    def _append(self, start_s: float, text: str, *, partial: bool) -> None:
+        item = {"start_s": round(float(start_s), 2), "text": text, "partial": partial}
         with self._lock:
-            self._items.append({"start_s": round(float(start_s), 2), "text": text})
+            if partial:
+                # 草稿只保留最新一条：同一次响应里不必带上同一句话的一串旧版本。
+                self._items = [old for old in self._items if not old.get("partial")]
+            self._items.append(item)
 
     def drain(self) -> list[dict]:
         with self._lock:
@@ -83,7 +93,15 @@ class _Live:
         transcriber = live.LiveTranscriber(
             lambda audio: transcribe.transcribe_samples(audio), self.collector, stderr=stderr
         )
-        self.session = live.LiveSession(live.Segmenter(_get_vad_factory()), transcriber)
+        self.segmenter = live.Segmenter(_get_vad_factory())
+        # 草稿转写：不等一句话说完就先给用户看，定稿到达后前端替换掉。
+        self.partial = live.PartialTranscriber(
+            lambda audio: transcribe.transcribe_samples(audio),
+            self.collector,
+            self.segmenter,
+            stderr=stderr,
+        )
+        self.session = live.LiveSession(self.segmenter, transcriber)
 
 
 def _find(ctx: AuthContext, live_id: str) -> "_Live":
@@ -137,6 +155,7 @@ def finish(live_id: str, ctx: AuthContext = Depends(require_csrf)) -> dict:
     if not item.finished:
         item.finished = True
         with item.lock:
+            item.partial.stop()
             item.session.finish(timeout=FINISH_TIMEOUT_S)
     texts = item.collector.drain()
     with _sessions_lock:

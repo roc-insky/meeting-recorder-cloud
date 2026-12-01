@@ -20,6 +20,12 @@
   --recording: #b91c1c;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(23, 35, 29, 0.06);
+  --mark-note: #1d4ed8;
+  --mark-note-bg: #e6eefc;
+  --mark-highlight: #a16207;
+  --mark-highlight-bg: #fdf0c4;
+  --mark-comment: #7e22ce;
+  --mark-comment-bg: #f1e8fb;
   --font-sans: "Noto Sans SC", "Source Sans 3", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -45,6 +51,12 @@
     --info-bg: #14243d;
     --recording: #f87171;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --mark-note: #93c5fd;
+    --mark-note-bg: #14243d;
+    --mark-highlight: #fcd34d;
+    --mark-highlight-bg: #3a2f0f;
+    --mark-comment: #d8b4fe;
+    --mark-comment-bg: #2a1c3d;
   }
 }
 
@@ -560,8 +572,63 @@ body.auth-guest #account {
   border-color: var(--success);
 }
 
+.history-row {
+  position: relative;
+}
+
+/* 标题占满整行：操作按钮用绝对定位悬浮在标题上，不再预留右侧宽度。 */
 .history-title {
   font-weight: 600;
+}
+
+/* 悬停或键盘进入条目时显示操作；延迟 150ms，避免鼠标扫过时闪烁。
+   按钮悬浮在标题之上，左侧渐隐底色让下面的标题文字自然过渡，不挤占标题宽度。 */
+.history-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  padding-left: 14px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, transparent, var(--surface) 14px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease 0.15s;
+}
+
+.history-row:hover .history-actions,
+.history-row:focus-within .history-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.history-action {
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.history-action:hover {
+  background: var(--muted-bg);
+}
+
+.history-action--danger {
+  color: var(--error);
+}
+
+.history-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .history-meta {
@@ -618,6 +685,7 @@ body.auth-guest #account {
 }
 
 .segment {
+  position: relative;
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
   gap: 8px;
@@ -625,8 +693,89 @@ body.auth-guest #account {
   border-bottom: 1px solid var(--border);
 }
 
+/* Rows carrying a saved annotation are tinted by its kind (重点 > 注释 > 笔记). */
+.segment[data-mark="note"] {
+  background: var(--mark-note-bg);
+}
+
+.segment[data-mark="highlight"] {
+  background: var(--mark-highlight-bg);
+}
+
+.segment[data-mark="comment"] {
+  background: var(--mark-comment-bg);
+}
+
+.segment-marks {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+}
+
+.segment-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.segment-mark:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+}
+
+.segment-mark--note {
+  color: var(--mark-note);
+}
+
+.segment-mark--highlight {
+  color: var(--mark-highlight);
+}
+
+.segment-mark--comment {
+  color: var(--mark-comment);
+}
+
+.segment-heading {
+  padding-right: 64px;
+}
+
+.annotation-item.is-focused {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 .segment:last-child {
   border-bottom: none;
+}
+
+.segment.is-located {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+/* Annotated rows keep their kind tint while located; the bar and ring mark the target. */
+.segment.is-located:not([data-mark]) {
+  background: var(--muted-bg);
+}
+
+.segment.is-located[data-mark] {
+  outline: 1px solid var(--primary);
+  outline-offset: -1px;
+}
+
+.segment.is-located .time-button {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .segment-body {
@@ -712,7 +861,33 @@ body.auth-guest #account {
   gap: 4px 8px;
 }
 
+.annotation-main {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.annotation-main:hover .annotation-text,
+.annotation-main:focus-visible .annotation-text {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.annotation-main:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+}
+
 .annotation-text {
+  display: block;
   margin-top: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1795,7 +1970,42 @@ textarea {
   font-size: 0.9rem;
   list-style: none;
 }
-.recorder-live-list li { padding: 2px 0; }
+.recorder-live-list li { padding: 0; }
+
+/* 未定稿的草稿：颜色更淡，定稿后会被整句替换掉。 */
+.recorder-live-pending {
+  padding: 3px 6px;
+  color: var(--muted);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.recorder-live-item {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.recorder-live-item:hover {
+  border-color: var(--border);
+  background: var(--bg);
+}
+
+.recorder-live-item.is-selected,
+.recorder-live-item[aria-pressed="true"] {
+  border-color: var(--info);
+  background: var(--info-bg);
+  color: var(--text);
+}
 
 .recorder-live-card {
   margin: 0 0 16px;

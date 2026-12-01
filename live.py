@@ -20,12 +20,19 @@ VAD_MIN_BYTES = 100 * 1024  # 官方文件约 644 KB；过小说明损坏，加�
 VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + VAD_FILE
 
 VAD_THRESHOLD = 0.5
-VAD_MIN_SILENCE_S = 0.6      # 静音多久算一句话说完
+VAD_MIN_SILENCE_S = 0.35     # 静音多久算一句话说完（越小出字越快，太小会把半句切断）
 VAD_MIN_SPEECH_S = 0.25      # 短于这个的声音当噪声
-VAD_MAX_SPEECH_S = 15.0      # 一直不停顿时强制切句，避免延迟过大
+VAD_MAX_SPEECH_S = 8.0       # 一直不停顿时强制切句，避免延迟过大
 VAD_BUFFER_S = 30.0          # 检测器内部缓冲秒数
 QUEUE_MAX = 5
 STOP_TIMEOUT_S = 10.0
+
+# 边说边出的草稿：不等一句话说完，先把当前这一句转出来给用户看，定稿后替换。
+PARTIAL_INTERVAL_S = 0.9     # 草稿转写间隔
+PARTIAL_MIN_S = 1.2          # 短于这个的语音先不出草稿（太短容易听错）
+PARTIAL_MAX_S = 5.0          # 只转最近 5 秒，控制草稿延迟
+PARTIAL_MIN_RMS = 0.006      # 尾部这么安静就不转，避免静音让模型编字幕
+PARTIAL_STOP_TIMEOUT_S = 5.0
 
 
 def models_present(cache_dir: Path) -> list[str]:
@@ -102,19 +109,46 @@ def _warn(stream, message: str) -> None:
 
 
 class Segmenter:
-    """把连续音频按停顿切成句子。vad_factory() 返回带 accept_waveform/empty/front/pop/flush 的检测器。"""
+    """把连续音频按停顿切成句子。vad_factory() 返回带 accept_waveform/empty/front/pop/flush 的检测器。
+
+    同时保留最近 VAD_BUFFER_S 秒音频，pending() 能取出“还没说完的这一句”，
+    让边说边出的草稿（PartialTranscriber）有音频可转。
+    """
 
     def __init__(self, vad_factory, sample_rate: int = common.SAMPLE_RATE):
         self._vad = vad_factory()
         self._rate = sample_rate
+        self._buffer = np.empty(0, dtype=np.float32)
+        self._buffer_start_s = 0.0   # _buffer[0] 对应的会议时间
+        self._spoken_end_s = 0.0     # 已切出句子的结束时间
+
+    @property
+    def rate(self) -> int:
+        return self._rate
+
+    @property
+    def spoken_end_s(self) -> float:
+        return self._spoken_end_s
 
     def _drain(self) -> list:
         out = []
         while not self._vad.empty():
             seg = self._vad.front
-            out.append((seg.start / self._rate, np.asarray(seg.samples, dtype=np.float32)))
+            start_s = seg.start / self._rate
+            audio = np.asarray(seg.samples, dtype=np.float32)
+            self._spoken_end_s = max(self._spoken_end_s, start_s + audio.size / self._rate)
+            out.append((start_s, audio))
             self._vad.pop()
         return out
+
+    def _keep_recent(self, samples: np.ndarray) -> None:
+        """滚动保留最近一段音频；超出窗口就从头部丢弃并同步时间基准。"""
+        self._buffer = np.concatenate((self._buffer, samples))
+        keep = int(VAD_BUFFER_S * self._rate)
+        if self._buffer.size > keep:
+            drop = self._buffer.size - keep
+            self._buffer = self._buffer[drop:]
+            self._buffer_start_s += drop / self._rate
 
     def feed(self, samples: np.ndarray) -> list:
         """送入一块音频（int16 或 float），返回已说完的句子 [(起始秒, float32 音频)]。"""
@@ -123,8 +157,25 @@ class Segmenter:
             samples = samples.astype(np.float32) / 32768.0
         else:
             samples = samples.astype(np.float32, copy=False)
+        self._keep_recent(samples)
         self._vad.accept_waveform(samples)
         return self._drain()
+
+    def pending(self, *, min_s: float = PARTIAL_MIN_S, max_s: float = PARTIAL_MAX_S):
+        """返回（起始秒, 音频）：上一句结束到现在的未说完语音；太短或已经安静下来则返回 None。"""
+        end_s = self._buffer_start_s + self._buffer.size / self._rate
+        start_s = max(self._spoken_end_s, end_s - max_s)
+        if end_s - start_s < min_s:
+            return None
+        first = int(round((start_s - self._buffer_start_s) * self._rate))
+        first = max(0, min(first, self._buffer.size))
+        audio = self._buffer[first:]
+        if audio.size < int(min_s * self._rate):
+            return None
+        tail = audio[-int(0.3 * self._rate):]
+        if tail.size and float(np.sqrt(np.mean(np.square(tail)))) < PARTIAL_MIN_RMS:
+            return None
+        return start_s, audio
 
     def flush(self) -> list:
         """录音结束时冲出还没说完的尾句。"""
@@ -224,6 +275,66 @@ class LiveTranscriber:
             _warn(self._stderr, f"警告：实时转写在 {timeout:g} 秒内未完成，已放弃剩余内容")
             return False
         return True
+
+
+class PartialTranscriber:
+    """边说边出字：定期转写“当前还没说完的这一句”，产出会被整句定稿替换的临时文本。
+
+    与整句转写共用 transcribe.transcribe_samples（推理在 transcribe 内部串行化），
+    因此只会让用户更早看到草稿，不会打乱整句顺序，也不阻塞录音线程。
+    sink 有 write_partial 时用它（可标记为草稿），否则退回 write。
+    """
+
+    def __init__(self, transcribe_fn, sink, segmenter, *, interval_s: float = PARTIAL_INTERVAL_S,
+                 min_s: float = PARTIAL_MIN_S, max_s: float = PARTIAL_MAX_S, stderr=None):
+        self._fn = transcribe_fn
+        self._sink = sink
+        self._segmenter = segmenter
+        self._interval = interval_s
+        self._min = min_s
+        self._max = max_s
+        self._stderr = stderr
+        self._stop = threading.Event()
+        self._warned = False
+        self._thread = threading.Thread(target=self._run, name="mr-live-partial", daemon=True)
+        self._thread.start()
+
+    def _write(self, start_s: float, text: str) -> None:
+        write_partial = getattr(self._sink, "write_partial", None)
+        if write_partial is not None:
+            write_partial(start_s, text)
+        else:
+            self._sink.write(start_s, text)
+
+    def _run(self) -> None:
+        last_key = None
+        while not self._stop.wait(self._interval):
+            try:
+                pending = self._segmenter.pending(min_s=self._min, max_s=self._max)
+                if pending is None:
+                    continue
+                start_s, audio = pending
+                end_s = start_s + audio.size / self._segmenter.rate
+                key = (round(start_s, 2), int(audio.size))
+                if key == last_key:
+                    continue  # 没有新音频，别重复转同一段
+                last_key = key
+                segs = transcribe.filter_segments(self._fn(audio))
+                text = join_texts(s["text"] for s in segs)
+                if not text:
+                    continue
+                if self._segmenter.spoken_end_s > end_s + 1e-6:
+                    continue  # 转写期间这句已说完并出了定稿，不再补草稿
+                self._write(start_s, text)
+            except Exception as e:  # noqa: BLE001 草稿出错不能影响整句转写与录音
+                if not self._warned:
+                    self._warned = True
+                    _warn(self._stderr, f"警告：实时转写草稿出错，已跳过（{e}）")
+
+    def stop(self, timeout: float = PARTIAL_STOP_TIMEOUT_S) -> None:
+        """停止产出草稿，并最多等 timeout 秒让当前这一次转写收尾。"""
+        self._stop.set()
+        self._thread.join(timeout)
 
 
 class LiveSession:

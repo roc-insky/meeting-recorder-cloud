@@ -298,6 +298,95 @@ class TranscriberTest(unittest.TestCase):
         self.assertEqual(sink.lines, [(1.0, "后一句")])
 
 
+class PendingTest(unittest.TestCase):
+    """边说边出字用的 Segmenter.pending()。"""
+
+    def test_pending_returns_unfinished_speech(self):
+        seg = live.Segmenter(FakeVad)
+        seg.feed(loud(1.0))
+        seg.feed(loud(1.0))
+        start, audio = seg.pending()
+        self.assertAlmostEqual(start, 0.0)
+        self.assertAlmostEqual(len(audio) / seg.rate, 2.0)
+
+    def test_pending_needs_min_length(self):
+        seg = live.Segmenter(FakeVad)
+        seg.feed(loud(0.5))
+        self.assertIsNone(seg.pending())
+
+    def test_pending_skips_silent_tail(self):
+        seg = live.Segmenter(FakeVad)
+        seg.feed(loud())
+        seg.feed(loud())
+        seg.feed(quiet())
+        # 静音时不出草稿，避免模型对着空气凭空造句。
+        self.assertIsNone(seg.pending())
+
+    def test_pending_starts_after_sentence_end(self):
+        seg = live.Segmenter(FakeVad)
+        seg.feed(loud())
+        seg.feed(loud())
+        seg.feed(quiet())
+        seg.feed(loud(3.0))
+        start, _ = seg.pending()
+        self.assertAlmostEqual(start, 1.0)  # 上一句在 1.0 秒处定稿
+
+
+class _PartialSink:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.events = []
+        self.finals = []
+
+    def write(self, start_s, text):
+        with self._lock:
+            self.finals.append((start_s, text))
+
+    def write_partial(self, start_s, text):
+        with self._lock:
+            self.events.append((start_s, text, True))
+
+    def wait(self, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                if self.events:
+                    return True
+            time.sleep(0.02)
+        return False
+
+
+class PartialTranscriberTest(unittest.TestCase):
+    def test_writes_draft_before_sentence_ends(self):
+        seg = live.Segmenter(FakeVad)
+        seg.feed(loud())
+        seg.feed(loud(1.5))
+        sink = _PartialSink()
+        p = live.PartialTranscriber(fake_tr("半句"), sink, seg, interval_s=0.05)
+        try:
+            self.assertTrue(sink.wait(3))
+        finally:
+            p.stop(5)
+        start, text, partial = sink.events[0]
+        self.assertEqual(text, "半句")
+        self.assertTrue(partial)
+        self.assertAlmostEqual(start, 0.0)
+        self.assertEqual(sink.finals, [])
+
+    def test_no_draft_without_audio(self):
+        sink = _PartialSink()
+        p = live.PartialTranscriber(fake_tr("半句"), sink, live.Segmenter(FakeVad), interval_s=0.02)
+        p.stop(5)
+        self.assertEqual(sink.events, [])
+
+    def test_stop_is_prompt(self):
+        sink = _PartialSink()
+        p = live.PartialTranscriber(fake_tr("半句"), sink, live.Segmenter(FakeVad), interval_s=10)
+        t0 = time.monotonic()
+        p.stop(5)
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+
 class SinkTest(unittest.TestCase):
     def test_sink_writes_file_and_terminal(self):
         with tempfile.TemporaryDirectory() as d:
