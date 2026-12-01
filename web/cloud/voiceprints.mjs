@@ -1,5 +1,6 @@
 // 视觉草案，未获 G4 批准：本模块只保证真实录音、真实接口与可达性，尚未完成视觉签收。
 import { createCloudSession } from "./session.mjs";
+import { createAccountLogoutButton, renderMemberAccount } from "./account.mjs";
 import { currentPath, renderLoginGate, setGuestMode } from "./gate.mjs";
 
 const PROFILES_PATH = "/api/cloud/voiceprints";
@@ -35,11 +36,6 @@ function element(doc, name, attributes = {}, text = "") {
 
 function normalizeName(value) {
   return String(value || "").normalize("NFC").trim();
-}
-
-function shortUserId(userId) {
-  const text = String(userId || "");
-  return text.length > 16 ? text.slice(0, 12) + "…" : text;
 }
 
 function formatTime(value) {
@@ -218,15 +214,8 @@ export function mountVoiceprints(root, options = {}) {
   function renderAccount() {
     account.replaceChildren();
     if (state.session && state.session.user_id) {
-      account.append(
-        element(doc, "span", { className: "account-label" }, "账号 "),
-        element(
-          doc,
-          "span",
-          { className: "account-id" },
-          shortUserId(state.session.user_id),
-        ),
-      );
+      renderMemberAccount(account, state.session.user_id,
+        createAccountLogoutButton(doc, client, () => win.location.reload()));
       return;
     }
     if (state.loginRequired) {

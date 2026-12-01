@@ -897,6 +897,85 @@ class VoiceprintsCase(CloudCase):
             self.assertEqual(persisted.label, "Worker Applied Name")
             self.assertFalse(persisted.suspect)
 
+    def test_final_worker_applies_enrolled_profile_without_request_context(self) -> None:
+        meeting_id, input_version = test_transcripts.TranscriptsCase.sealed_media(self)
+        with self.session() as db:
+            ctx = self.context(db)
+            self.seed_speaker(db, meeting_id, unit(3, 0))
+            self.publish_profile(ctx, "Standalone Worker Name")
+
+        test_transcripts.TranscriptsCase.queue(self, meeting_id, input_version)
+        with self.session() as db:
+            ctx = self.context(db)
+            draft = self.transcript(meeting_id)
+
+            def processor(item: Any) -> TranscriptView:
+                self.assertEqual(item.meeting_id, meeting_id)
+                return draft
+
+            self.assertTrue(
+                process_once(
+                    processor,
+                    worker_id="standalone-final-worker",
+                    now=self.clock.now(),
+                    db=db,
+                    settings=ctx.settings,
+                )
+            )
+            persisted = db.execute(
+                select(TranscriptSpeaker).where(
+                    TranscriptSpeaker.owner_user_id == self.a_user_id,
+                    TranscriptSpeaker.version_id == draft.id,
+                )
+            ).scalar_one()
+            self.assertEqual(persisted.label, "Standalone Worker Name")
+            self.assertFalse(persisted.suspect)
+
+    def test_contextual_worker_matches_speaker_staged_in_worker_session(self) -> None:
+        meeting_id, input_version = test_transcripts.TranscriptsCase.sealed_media(self)
+        with self.session() as db:
+            ctx = self.context(db)
+            self.publish_profile(ctx, "Staged Speaker Name")
+
+        test_transcripts.TranscriptsCase.queue(self, meeting_id, input_version)
+        with self.session() as db:
+            ctx = self.context(db)
+            draft = self.transcript(meeting_id)
+
+            def processor(item: Any, run_ctx: AuthContext) -> TranscriptView:
+                self.assertEqual(item.meeting_id, meeting_id)
+                self.assertIs(run_ctx.db, db)
+                run_ctx.db.add(
+                    MeetingSpeaker(
+                        owner_user_id=self.a_user_id,
+                        id="spk-1",
+                        meeting_id=meeting_id,
+                        label="说话人 1",
+                        embedding=unit(3, 0),
+                        **META.model_dump(mode="python"),
+                    )
+                )
+                return draft
+
+            self.assertTrue(
+                process_once(
+                    processor,
+                    worker_id="contextual-final-worker",
+                    now=self.clock.now(),
+                    db=db,
+                    settings=ctx.settings,
+                    contextual_processor=True,
+                )
+            )
+            persisted = db.execute(
+                select(TranscriptSpeaker).where(
+                    TranscriptSpeaker.owner_user_id == self.a_user_id,
+                    TranscriptSpeaker.version_id == draft.id,
+                )
+            ).scalar_one()
+            self.assertEqual(persisted.label, "Staged Speaker Name")
+            self.assertFalse(persisted.suspect)
+
     # -- HTTP API ---------------------------------------------------------
 
     def test_http_enrollment_validation_list_cancel_and_isolation(self) -> None:

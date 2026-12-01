@@ -4,6 +4,7 @@
 // server stores positions, never AI input or output; this module therefore keeps
 // no localStorage, sessionStorage, URL or IndexedDB copy of any of them.
 import { createCloudSession } from "./session.mjs";
+import { createAccountLogoutButton, renderMemberAccount } from "./account.mjs";
 import { renderSafeMarkdown } from "./render.mjs";
 import { currentPath, renderLoginGate, setGuestMode } from "./gate.mjs";
 
@@ -40,11 +41,6 @@ function element(doc, name, attributes = {}, text = "") {
   }
   if (text) node.textContent = text;
   return node;
-}
-
-function shortUserId(userId) {
-  const text = String(userId || "");
-  return text.length > 16 ? text.slice(0, 12) + "…" : text;
 }
 
 function formatBytes(value) {
@@ -95,10 +91,8 @@ export function mountInterview(root, options = {}) {
     if (!account) return;
     account.replaceChildren();
     if (state.session && state.session.user_id) {
-      account.append(
-        element(doc, "span", { className: "account-label" }, "账号 "),
-        element(doc, "span", { className: "account-id" }, shortUserId(state.session.user_id)),
-      );
+      renderMemberAccount(account, state.session.user_id,
+        createAccountLogoutButton(doc, client, () => win.location.reload()));
       return;
     }
     if (state.loginRequired) {

@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from cloud import limits, observability
@@ -76,6 +77,7 @@ def process_once(
     settings: Settings,
     context: AuthContext | None = None,
     voiceprint_processor: Callable[..., bool] | None = None,
+    contextual_processor: bool = False,
 ) -> bool:
     """Claim at most one task, run the processor, publish or record failure.
 
@@ -87,6 +89,11 @@ def process_once(
     another worker is already decoding for this owner the task is requeued with
     a fixed code instead of running a second decode. The slot is always
     released on the way out; expiry is the crash-safe fallback.
+
+    Pass contextual_processor=True when the processor can accept an
+    AuthContext: with no request context it receives one bound to this
+    worker's session, so speaker rows it stages are flushed and published by
+    the same transaction.
     """
     claimed = claim_task(worker_id, now, db=db, settings=settings)
     if claimed is None:
@@ -143,7 +150,9 @@ def process_once(
             db=db,
             settings=settings,
             context=context,
+            owner_context=owner_ctx,
             voiceprint_processor=voiceprint_processor,
+            contextual_processor=contextual_processor,
         )
     finally:
         limits.release_decode_slot(task.owner_user_id, task.id, db)
@@ -159,7 +168,9 @@ def _run_claim(
     db: Session,
     settings: Settings,
     context: AuthContext | None,
+    owner_context: AuthContext,
     voiceprint_processor: Callable[..., bool] | None,
+    contextual_processor: bool,
 ) -> bool:
     if claimed.kind == "voiceprint":
         if voiceprint_processor is None:
@@ -204,7 +215,14 @@ def _run_claim(
 
     try:
         if context is None:
-            result = processor(item)
+            # A processor that opts in receives the owner context bound to this
+            # session, so speaker rows it stages are flushed by this publish
+            # transaction instead of being lost with a private session.
+            result = (
+                processor(item, owner_context)
+                if contextual_processor
+                else processor(item)
+            )
         else:
             # Rebind the context to the worker's session so speaker rows staged
             # by the processor are flushed by the same publish transaction.
@@ -233,12 +251,28 @@ def _run_claim(
             settings=settings,
         )
         return False
-    if context is not None and claimed.kind == "final":
+    if claimed.kind == "final":
+        # The enhancement pipeline stages speaker identities in this session
+        # with autoflush off. Flush them first so matching can read the new
+        # embeddings; publish_result would flush them only after matching.
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            return False
         # Apply compatible voiceprints exactly once, after speaker attribution
-        # and before the durable publish re-checks each usage.
+        # and before the durable publish re-checks each usage. The API path
+        # passes a request context; the standalone worker does not, so fall
+        # back to the per-owner context built above (match_profiles only needs
+        # the owner, db and settings).
         from cloud.voiceprints import match_profiles
 
-        result = match_profiles(replace(context, db=db), result, None)
+        match_context = (
+            replace(context, db=db)
+            if context is not None and context.user_id == task.owner_user_id
+            else owner_context
+        )
+        result = match_profiles(match_context, result, None)
     return publish_result(
         task.id,
         claimed.lease_token,

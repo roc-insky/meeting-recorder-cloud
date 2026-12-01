@@ -9,8 +9,8 @@ blocked_no_approved_engine），所以 cloud/worker.py 的 main() 会在 warm_mo
 
 它做三件事：
   1. 实现 cloud.models.ModelAdapter —— transcribe() 调本机 mlx-whisper
-     （transcribe.transcribe_samples），embed() 一律抛 EnhancementError，
-     因此不做声纹说话人归属，稿子会带 speaker_enhancement_failed 警告。
+     （transcribe.transcribe_samples），embed() 用本机 3D-Speaker 声纹模型，
+     与登记声纹使用同一套模型元数据，因此会后稿可以按已登记声纹显示名字。
   2. 把 adapter 交给生产管线 cloud.transcripts.transcribe_task()：解码、去重、
      归属、发布、租约/代际校验全部复用，不另写一套。
   3. 用 cloud.worker.process_once() 轮询任务队列。
@@ -28,6 +28,7 @@ import time
 import traceback
 import uuid
 import wave
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -73,8 +74,17 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
     return samples, rate
 
 
+def _pcm16(samples) -> np.ndarray:  # noqa: ANN001
+    """把 [-1, 1) 浮点样本转成声纹模型需要的 16-bit PCM。"""
+    values = np.asarray(samples, dtype=np.float32)
+    if values.size == 0:
+        return np.zeros(0, dtype=np.int16)
+    scaled = np.rint(np.clip(values, -1.0, 1.0) * 32768.0)
+    return np.clip(scaled, -32768, 32767).astype(np.int16)
+
+
 class DevWhisperAdapter:
-    """mlx-whisper 的 ModelAdapter：只做语音识别，不做声纹。"""
+    """mlx-whisper 的 ModelAdapter：语音识别 + 本机声纹嵌入。"""
 
     def __init__(self, meeting_id: str | None = None) -> None:
         self.meeting_id = meeting_id or "dev"
@@ -112,29 +122,71 @@ class DevWhisperAdapter:
             empty=not segments,
         )
 
-    def embed(self, samples):  # noqa: ANN001, ARG002
-        # 没有声纹模型：让 transcribe_task 走"归属失败但保留文字稿"的分支。
-        raise EnhancementError("dev_embedding_unsupported")
+    def embed(self, samples):  # noqa: ANN001
+        """用与登记声纹相同的提取器给一句话片段算向量。
+
+        enroll_vector 会先按 100 ms 帧去掉静音，再按 3 秒切块取平均并 L2
+        归一化；短句就是单块，效果等同 voiceprint.embed。纯静音片段退回
+        整段嵌入，避免一个异常片段让整篇稿子丢掉说话人。
+        """
+        import voiceprint
+
+        extractor, weights = DevVoiceprintExtractor._load()
+        pcm = _pcm16(samples)
+        if pcm.size == 0:
+            raise EnhancementError("dev_embedding_empty")
+        try:
+            vector, _chunks, _seconds = voiceprint.enroll_vector(
+                pcm, extractor=extractor, min_seconds=0.0
+            )
+        except voiceprint.VoiceprintError:
+            try:
+                vector = voiceprint.embed(pcm, extractor=extractor)
+            except voiceprint.VoiceprintError as exc:
+                raise EnhancementError("dev_embedding_failed") from exc
+        return Embedding(
+            vector=[float(value) for value in vector],
+            metadata=DevVoiceprintExtractor._metadata(weights),
+        )
 
 
-def make_processor(settings: Settings, session_factory, objects) -> "Callable[[WorkItem], TranscriptView]":  # noqa: ANN001, F821
-    """返回 process_once 需要的 processor(item)。
+def make_processor(settings: Settings, session_factory, objects) -> "Callable[..., TranscriptView]":  # noqa: ANN001, F821
+    """返回 process_once 需要的 processor(item, run_ctx=None)。
 
-    cloud.worker 的处理器契约是单参数（见 cloud/worker.py:252 run_forever），
-    不传 AuthContext；这里自己开一个只读会话，把 items 的 owner 身份冻进上下文，
-    否则 transcribe_task 拿不到 db/objects（objects 缺失会直接 503）。
+    worker 以 contextual_processor=True 调用时传入绑定发布事务的 AuthContext，
+    这里沿用同一个 session，_attribute_speakers 暂存的 MeetingSpeaker 才能随
+    发布一起提交；直接调用（run_ctx=None）时退回自建会话，便于单测或手工处理。
+    两种方式都把 items 的 owner 身份冻进上下文，否则 transcribe_task 拿不到
+    db/objects（objects 缺失会直接 503）。
     """
 
-    def processor(item: WorkItem) -> TranscriptView:
+    def processor(
+        item: WorkItem, run_ctx: AuthContext | None = None
+    ) -> TranscriptView:
         workspace = Path(tempfile.mkdtemp(prefix=f"dev-worker-{item.task_id[:8]}-"))
-        db = session_factory()
+        owned_db = run_ctx is None
+        db = session_factory() if owned_db else run_ctx.db
         try:
-            ctx = AuthContext(
-                user_id=item.owner_user_id,
-                session_id="",
-                db=db,
-                settings=settings,
-                objects=objects,
+            # 传进来的 run_ctx 已绑定 worker 的发布事务：沿用同一个 session，
+            # _attribute_speakers 暂存的 MeetingSpeaker 才能被发布一起提交。
+            ctx = (
+                replace(
+                    run_ctx,
+                    user_id=item.owner_user_id,
+                    db=db,
+                    clock=SystemClock(),
+                    settings=settings,
+                    objects=objects,
+                )
+                if run_ctx is not None
+                else AuthContext(
+                    user_id=item.owner_user_id,
+                    session_id="",
+                    db=db,
+                    clock=SystemClock(),
+                    settings=settings,
+                    objects=objects,
+                )
             )
             try:
                 return transcribe_task(
@@ -148,7 +200,8 @@ def make_processor(settings: Settings, session_factory, objects) -> "Callable[[W
                 traceback.print_exc()
                 raise
         finally:
-            db.close()
+            if owned_db:
+                db.close()
             shutil.rmtree(workspace, ignore_errors=True)
 
     return processor
@@ -165,6 +218,20 @@ class DevVoiceprintExtractor:
 
     MODEL_ID = "3dspeaker-eres2net-large-sv-zh-cn-16k"
     DIMENSION = 512
+
+    @classmethod
+    def _metadata(cls, weights: str) -> ModelMetadata:
+        """登记与会后归属必须逐字段一致，match_profiles 才会比较。"""
+        return ModelMetadata(
+            model_id=cls.MODEL_ID,
+            model_version="1",
+            weights_sha256=weights,
+            dimension=cls.DIMENSION,
+            sample_rate=16000,
+            preprocess_version="dev-ffmpeg-16k-mono-vad-3s-chunks",
+            normalization_version="l2-mean",
+            calibration_version="none",
+        )
 
     _extractor = None
     _weights_sha256: str | None = None
@@ -213,16 +280,7 @@ class DevVoiceprintExtractor:
         vector, _chunks, _seconds = voiceprint.enroll_vector(samples, extractor=extractor)
         return Embedding(
             vector=[float(value) for value in vector],
-            metadata=ModelMetadata(
-                model_id=self.MODEL_ID,
-                model_version="1",
-                weights_sha256=weights,
-                dimension=self.DIMENSION,
-                sample_rate=16000,
-                preprocess_version="dev-ffmpeg-16k-mono-vad-3s-chunks",
-                normalization_version="l2-mean",
-                calibration_version="none",
-            ),
+            metadata=self._metadata(weights),
         )
 
 
@@ -285,6 +343,7 @@ def run_forever(settings: Settings | None = None) -> None:
                     db=db,
                     settings=settings,
                     voiceprint_processor=voiceprint_processor,
+                    contextual_processor=True,
                 )
             finally:
                 db.close()
