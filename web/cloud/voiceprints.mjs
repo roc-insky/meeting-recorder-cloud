@@ -230,6 +230,14 @@ export function mountVoiceprints(root, options = {}) {
       "data-testid": "profile-card",
       "data-index": String(index),
     });
+    // 序号是刻度：视觉上标出第几枚声纹，对屏幕阅读器隐藏，姓名仍在最前。
+    const ordinal = element(doc, "span", {
+      className: "profile-index",
+      "data-testid": "profile-index",
+      "aria-hidden": "true",
+    });
+    ordinal.textContent = String(index + 1).padStart(2, "0");
+    card.append(ordinal);
     const heading = element(doc, "div", { className: "profile-heading" });
     heading.append(
       element(

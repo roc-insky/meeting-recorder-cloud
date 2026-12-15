@@ -321,6 +321,26 @@ test("usage notes state the matching scope above the details", async ({ page }) 
   expect(await bodyStyle(lede)).toEqual(await bodyStyle(guide.locator(".guide-list li").first()));
 });
 
+test("profiles scan as numbered rows and the disclosure uses a warning rail", async ({ page }) => {
+  await mockApi(page);
+  await openVoiceprints(page);
+
+  await expect(page.getByTestId("profile-index").first()).toHaveText("01");
+  await expect(page.getByTestId("profile-index").first()).toHaveAttribute("aria-hidden", "true");
+
+  const disclosure = page.getByTestId("revoke-disclosure");
+  await expect(disclosure).toHaveCSS("border-left-width", "2px");
+  await expect(disclosure).toHaveCSS("border-left-color", "rgb(138, 90, 0)");
+  await expect(disclosure).toHaveCSS("background-color", "rgb(236, 239, 237)");
+
+  const guide = page.locator('[data-testid="voiceprints-side"] .guide-panel');
+  await expect(guide.getByTestId("guide-lede")).toHaveCSS("font-size", "13px");
+  await expect(guide.locator(".guide-list li").first()).toHaveCSS("font-size", "13px");
+
+  await page.getByTestId("enroll-dialog").evaluate((node) => node.showModal());
+  await expect(page.getByTestId("enroll-name")).toHaveCSS("font-size", "16px");
+});
+
 async function startRecording(page) {
   await page.getByTestId("enroll-name").fill("张三");
   await page.getByTestId("enroll-consent").check();

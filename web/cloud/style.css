@@ -1818,9 +1818,9 @@ textarea {
 
 .voiceprints-root {
   display: block;
-  max-width: 1280px;
+  max-width: 1360px;
   margin: 0 auto;
-  padding: 24px 16px;
+  padding: 24px 24px 48px;
 }
 
 .voiceprints-root:focus {
@@ -1829,53 +1829,74 @@ textarea {
 
 .voiceprints {
   display: grid;
-  gap: 16px;
+  gap: 8px;
   width: 100%;
-  max-width: 960px;
   min-width: 0;
 }
 
 .voiceprints-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px 16px;
+  margin: 0 0 16px;
+  padding: 0 0 16px;
+  border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 
 .voiceprints-heading {
-  flex: 1 1 280px;
   min-width: 0;
 }
 
 .voiceprints-heading h1 {
   margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 36px;
   overflow-wrap: anywhere;
 }
 
 .voiceprints-lede {
-  max-width: 64ch;
+  max-width: 62ch;
   margin: 8px 0 0;
   color: var(--muted);
+  font-size: 14px;
+  line-height: 22px;
   overflow-wrap: anywhere;
 }
 
+/* 隐私披露只作用于本节点：1px 边框 + surface-2 底 + 2px 警示左轨，不用红色恐吓。 */
 .voiceprint-disclosure {
   margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--warning);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.page-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .page-status:empty {
   display: none;
 }
 
+/* 中栏是行式列表，不再是卡片堆。 */
 .voiceprint-panel {
-  padding: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  overflow: visible;
 }
 
 .profile-list {
   display: grid;
-  gap: 12px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1883,55 +1904,133 @@ textarea {
 }
 
 .profile-card {
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: start;
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
   min-width: 0;
 }
 
+.profile-index {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  padding-top: 2px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
 .profile-heading {
+  grid-column: 2;
+  grid-row: 1;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
+  align-items: baseline;
+  gap: 2px 8px;
   min-width: 0;
 }
 
 .profile-name {
   margin: 0;
-  font-size: 18px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
   overflow-wrap: anywhere;
 }
 
+/* 版本号是刻度而不是胶囊徽章。 */
+.profile-card .badge {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+}
+
 .profile-meta {
-  margin: 8px 0 0;
+  grid-column: 2;
+  grid-row: 2;
+  margin: 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 12px;
+  line-height: 20px;
   overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
 }
 
+.profile-card > [data-testid="profile-captured"] {
+  grid-row: 3;
+}
+
 .profile-model {
   display: inline;
-  color: var(--text);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 12px;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .profile-actions {
+  grid-column: 3;
+  grid-row: 1 / -1;
+  align-self: center;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 16px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.profile-actions .btn {
+  min-height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.profile-actions .btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.profile-actions .btn--danger {
+  background: none;
+  border-color: transparent;
+  color: var(--signal-text);
+}
+
+.profile-actions .btn--danger:hover {
+  background: var(--signal-wash);
+  color: var(--signal-text);
 }
 
 .profiles-empty {
   margin: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .voiceprint-dialog {
@@ -1939,7 +2038,10 @@ textarea {
 }
 
 .voiceprint-dialog h2 {
-  margin-top: 0;
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
 }
 
 .enroll-form {
@@ -1985,21 +2087,25 @@ textarea {
   display: grid;
   gap: 6px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border, currentColor);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--muted-bg);
+  background: var(--surface-2);
 }
 
 .read-script h3 {
   margin: 0;
-  font-size: 1rem;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
 }
 
 .read-script-text {
   margin: 0;
-  font-size: 1.05rem;
-  line-height: 1.8;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 26px;
   overflow-wrap: anywhere;
 }
 
@@ -2014,23 +2120,33 @@ textarea {
   justify-content: space-between;
   gap: 4px 12px;
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--muted-bg);
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   font-variant-numeric: tabular-nums;
 }
 
 .record-status {
+  color: var(--muted);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .record-seconds {
-  color: var(--muted);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 32px;
+  line-height: 32px;
+  letter-spacing: -0.01em;
 }
 
 .voiceprint-dialog .form-status {
   margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .voiceprint-dialog .form-status:empty {
@@ -2039,6 +2155,8 @@ textarea {
 
 .voiceprint-dialog .form-error {
   margin: 0;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 [data-testid="enroll-conflict"] .btn {
@@ -2059,20 +2177,9 @@ textarea {
   }
 }
 
-@media (max-width: 560px) {
-  .voiceprints-header .btn {
-    width: 100%;
-  }
-}
-
 @media (max-width: 480px) {
   .voiceprints-root {
-    padding: 12px;
-  }
-
-  .voiceprint-panel,
-  .profile-card {
-    padding: 12px;
+    padding: 16px 16px 40px;
   }
 }
 
@@ -2685,15 +2792,19 @@ textarea {
 
 /* --- 三栏页面骨架：声纹登记 / 职位与面试 --- */
 
-.voiceprints,
+.voiceprints {
+  max-width: 1360px;
+}
+
 .interview {
   max-width: 1248px;
 }
 
+/* 三栏页面骨架：列间用空隙 + 1px 竖线分隔，而不是卡片缝。 */
 .page-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 24px;
   align-items: start;
   min-width: 0;
 }
@@ -2703,63 +2814,143 @@ textarea {
 .page-side {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
   min-width: 0;
+}
+
+/* 登记面板是全页唯一的实心面板。 */
+.entry-panel {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.entry-panel .panel-body {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+}
+
+.entry-panel h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.entry-panel .field-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .entry-panel .btn {
   width: 100%;
+  min-height: 44px;
+}
+
+/* 使用须知：书页式条目，6x1px 短划线代替圆点。 */
+.guide-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.guide-panel .panel-body {
+  padding: 0;
+}
+
+.guide-panel h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
 }
 
 .guide-lede {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 22px;
   overflow-wrap: anywhere;
 }
 
 .guide-list {
   display: grid;
-  gap: 8px;
-  margin: 8px 0 0;
-  padding-left: 20px;
+  gap: 0;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 22px;
 }
 
 .guide-list li {
+  position: relative;
+  padding-left: 14px;
   overflow-wrap: anywhere;
+}
+
+.guide-list li::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: 0;
+  width: 6px;
+  height: 1px;
+  background: var(--faint);
 }
 
 @media (min-width: 768px) {
   .page-grid {
     grid-template-columns: 240px minmax(0, 1fr);
+    gap: 0;
   }
 
   .page-rail {
     grid-column: 1;
     grid-row: 1;
+    align-self: stretch;
+    padding-right: 28px;
+    border-right: 1px solid var(--border);
   }
 
   .page-main {
     grid-column: 2;
     grid-row: 1;
+    padding-left: 28px;
   }
 
   .page-side {
     grid-column: 1 / -1;
     grid-row: 2;
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border);
   }
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 1240px) {
   .page-grid {
-    grid-template-columns: 280px minmax(0, 1fr) 340px;
+    grid-template-columns: 288px minmax(0, 1fr) 344px;
+  }
+
+  .page-main {
+    padding-right: 28px;
   }
 
   .page-side {
     grid-column: 3;
     grid-row: 1;
+    align-self: stretch;
+    margin-top: 0;
+    padding-top: 0;
+    padding-left: 28px;
+    border-top: 0;
+    border-left: 1px solid var(--border);
   }
 }
 
