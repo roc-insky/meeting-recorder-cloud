@@ -339,6 +339,16 @@ test("profiles scan as numbered rows and the disclosure uses a warning rail", as
 
   await page.getByTestId("enroll-dialog").evaluate((node) => node.showModal());
   await expect(page.getByTestId("enroll-name")).toHaveCSS("font-size", "16px");
+
+  // 只由 .voiceprint-dialog 块提供的值：删掉该块这些断言就会失败。
+  const dialog = page.getByTestId("enroll-dialog");
+  await expect(dialog).toHaveCSS("border-radius", "8px");
+  await expect(dialog).toHaveCSS("padding", "24px");
+  await expect(page.getByTestId("enroll-title")).toHaveCSS("font-size", "15px");
+  await expect(page.getByTestId("read-script")).toHaveCSS("background-color", "rgb(236, 239, 237)");
+  await expect(page.getByTestId("record-seconds")).toHaveCSS("font-size", "32px");
+  const readout = page.getByTestId("record-seconds");
+  expect((await readout.evaluate((node) => getComputedStyle(node).fontFamily)).toLowerCase()).toContain("mono");
 });
 
 async function startRecording(page) {
@@ -580,9 +590,37 @@ test("fits 320px with the enrollment dialog open", async ({ page }) => {
         );
       }
     }
+    const card = document.querySelector('[data-testid="profile-card"]');
+    const index = card.querySelector('[data-testid="profile-index"]');
+    const heading = card.querySelector(".profile-heading");
+    const actions = card.querySelector(".profile-actions");
+    const cardRect = card.getBoundingClientRect();
+    const cardStyle = getComputedStyle(card);
+    const contentRight =
+      cardRect.right - parseFloat(cardStyle.paddingRight) - parseFloat(cardStyle.borderRightWidth);
+    const indexRect = index.getBoundingClientRect();
+    const headingRect = heading.getBoundingClientRect();
+    const actionsRect = actions.getBoundingClientRect();
+    const overlaps = [
+      ["index-heading", indexRect.right > headingRect.left + 0.5],
+      ["heading-actions", headingRect.right > actionsRect.left + 0.5],
+      ["index-actions", indexRect.right > actionsRect.left + 0.5],
+    ]
+      .filter(([, hit]) => hit)
+      .map(([name]) => name);
+
     const dialog = document.querySelector('[data-testid="enroll-dialog"]');
     const dialogRect = dialog.getBoundingClientRect();
     return {
+      row: {
+        overlaps,
+        actionRightInside: actionsRect.right <= contentRight + 0.5,
+        actionLeft: Math.round(actionsRect.left),
+        actionRight: Math.round(actionsRect.right),
+        contentRight: Math.round(contentRight),
+        headingRight: Math.round(headingRect.right),
+        indexRight: Math.round(indexRect.right),
+      },
       width,
       scrollWidth: document.documentElement.scrollWidth,
       bodyScrollWidth: document.body.scrollWidth,
@@ -600,6 +638,8 @@ test("fits 320px with the enrollment dialog open", async ({ page }) => {
   expect(metrics.scrollWidth).toBeLessThanOrEqual(321);
   expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(321);
   expect(metrics.offenders).toEqual([]);
+  expect(metrics.row.overlaps).toEqual([]);
+  expect(metrics.row.actionRightInside).toBe(true);
   expect(metrics.dialog.left).toBeGreaterThanOrEqual(-1);
   expect(metrics.dialog.right).toBeLessThanOrEqual(321);
   expect(metrics.dialog.scrollWidth).toBeLessThanOrEqual(metrics.dialog.clientWidth + 1);
