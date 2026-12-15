@@ -448,16 +448,21 @@ export function mountVoiceprints(root, options = {}) {
       "aria-labelledby": "voiceprint-guide-title",
     });
     const guideBody = element(doc, "div", { className: "panel-body" });
+    const guideList = element(doc, "ul", { className: "guide-list" });
+    guideList.append(
+      element(doc, "li", {}, "声纹只在本账号内比对，不会跨账号或平台匹配。"),
+      element(doc, "li", {}, "每段录音只用于提取本人声纹，保存的是声纹模型，不是原始音频。"),
+      element(doc, "li", {}, "替换成功后旧版本失效；失败时仍保留旧版本，识别不受影响。"),
+    );
     guideBody.append(
       element(doc, "h2", { id: "voiceprint-guide-title" }, "使用须知"),
       element(
         doc,
-        "ul",
-        { className: "guide-list" },
-        element(doc, "li", {}, "声纹只匹配你自己的会议记录，不会跨账号或平台比对。"),
-        element(doc, "li", {}, "每段录音只用于提取本人声纹，保存的是声纹模型，不是原始音频。"),
-        element(doc, "li", {}, "替换成功后旧版本失效；失败时仍保留旧版本，识别不受影响。"),
+        "p",
+        { className: "guide-lede", "data-testid": "guide-lede" },
+        "仅匹配我自己的会议记录。",
       ),
+      guideList,
     );
     guide.append(guideBody);
     side.append(disclosure, guide);

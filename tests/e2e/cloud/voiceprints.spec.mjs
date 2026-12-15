@@ -299,6 +299,28 @@ async function openVoiceprints(page) {
   await expect(page.getByTestId("profile-card")).toHaveCount(1);
 }
 
+test("usage notes state the matching scope above the details", async ({ page }) => {
+  await mockApi(page);
+  await openVoiceprints(page);
+
+  const guide = page.locator('[data-testid="voiceprints-side"] .guide-panel');
+  await expect(guide.getByRole("heading", { name: "使用须知" })).toBeVisible();
+  const lede = guide.getByTestId("guide-lede");
+  await expect(lede).toHaveText("仅匹配我自己的会议记录。");
+
+  // The promise reads like the rest of the guide: same muted body style.
+  const bodyStyle = (locator) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        color: style.color,
+        fontSize: style.fontSize,
+        lineHeight: style.lineHeight,
+      };
+    });
+  expect(await bodyStyle(lede)).toEqual(await bodyStyle(guide.locator(".guide-list li").first()));
+});
+
 async function startRecording(page) {
   await page.getByTestId("enroll-name").fill("张三");
   await page.getByTestId("enroll-consent").check();
