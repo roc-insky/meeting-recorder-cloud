@@ -941,9 +941,21 @@ test("clicking a transcript mark focuses the matching annotation on the right", 
 
   const second = page.locator('[data-testid="transcript-segment"][data-start-ms="1000"]');
   await second.locator('[data-testid="segment-mark"][data-kind="comment"]').click();
-  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="c1"]')).toHaveClass(/is-focused/);
+  const focusedAnnotation = page.locator('[data-testid="annotation-item"][data-annotation-id="c1"]');
+  await expect(focusedAnnotation).toHaveClass(/is-focused/);
   await expect(page.locator('[data-testid="annotation-item"].is-focused')).toHaveCount(1);
-  await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="c1"]')).toBeInViewport();
+  await expect(focusedAnnotation).toBeInViewport();
+  await expect(focusedAnnotation).toHaveCSS("outline-width", "2px");
+  await expect(focusedAnnotation).toHaveCSS("outline-style", "solid");
+  const accentColor = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--accent)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(focusedAnnotation).toHaveCSS("outline-color", accentColor);
 
   await second.locator('[data-testid="segment-mark"][data-kind="highlight"]').click();
   await expect(page.locator('[data-testid="annotation-item"][data-annotation-id="h1"]')).toHaveClass(/is-focused/);
@@ -1201,6 +1213,40 @@ test("transport spans the workbench outside the rail and reflects recording stat
   await expect(page.getByTestId("recording-strip")).toHaveAttribute("data-recording", "true");
   await expect(page.getByTestId("stop-recording")).toHaveCount(1);
   await expect(page.getByTestId("saved-position")).toHaveText("已连续保存到 00:12.000");
+  await expect(page.locator('[data-testid="recording-strip"]')).toHaveCount(1);
+  const stripPrecedesGrid = await page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="recording-strip"]');
+    const grid = document.querySelector(".workbench-grid");
+    return Boolean(strip.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(stripPrecedesGrid).toBe(true);
+
+  const stop = page.getByTestId("stop-recording");
+  const stopStyle = await page.evaluate(() => {
+    const button = document.querySelector('[data-testid="stop-recording"]');
+    const strip = document.querySelector('[data-testid="recording-strip"]');
+    const label = document.querySelector(".recording-label");
+    const style = getComputedStyle(button);
+    return {
+      background: style.backgroundColor,
+      borderWidth: style.borderTopWidth,
+      borderColor: style.borderTopColor,
+      color: style.color,
+      radius: style.borderTopLeftRadius,
+      fontSize: style.fontSize,
+      stripBorder: getComputedStyle(strip).borderTopColor,
+      stripBackground: getComputedStyle(strip).backgroundColor,
+      labelColor: getComputedStyle(label).color,
+    };
+  });
+  expect(stopStyle.background).toBe("rgba(0, 0, 0, 0)");
+  expect(stopStyle.borderWidth).toBe("1px");
+  expect(stopStyle.borderColor).toBe(stopStyle.stripBorder);
+  expect(stopStyle.color).toBe(stopStyle.labelColor);
+  expect(stopStyle.radius).toBe("4px");
+  expect(Number.parseFloat(stopStyle.fontSize)).toBeLessThanOrEqual(13);
+  await stop.hover();
+  await expect(stop).toHaveCSS("background-color", stopStyle.stripBackground);
 
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("workbench:recording", {
