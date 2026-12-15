@@ -558,7 +558,7 @@ export function mountRecorder(root, options = {}) {
         return;
       }
     }
-    setStatus("音频已保存，正在转写（开发 worker 首次要加载模型，约需一分钟）…", "info");
+    setStatus("音频已保存，正在转写…", "info");
     const deadline = Date.now() + 180000;
     while (Date.now() < deadline) {
       await sleep(3000);
@@ -578,7 +578,7 @@ export function mountRecorder(root, options = {}) {
         return;
       }
     }
-    setStatus("音频已保存；转写 3 分钟内没有完成（开发 worker 可能没启动），稍后刷新页面查看。", "warning");
+    setStatus("音频已保存；转写尚未完成，稍后刷新页面查看。", "warning");
   }
 
   async function stop() {
