@@ -316,7 +316,7 @@ body.auth-guest .theme-select {
   border-radius: 6px;
   background: var(--surface);
   min-width: 0;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), box-shadow 140ms var(--ease);
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
 }
 
 .recording-strip[data-recording="true"] {
@@ -657,7 +657,6 @@ body.auth-guest .theme-select {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow);
   min-width: 0;
   overflow: hidden;
 }
@@ -815,7 +814,7 @@ body.auth-guest .theme-select {
   display: inline-flex;
   align-items: center;
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--muted-bg);
   color: var(--text);
   font-size: 13px;
@@ -842,7 +841,7 @@ body.auth-guest .theme-select {
   display: inline-flex;
   align-items: center;
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--muted-bg);
   font-size: 13px;
   line-height: 22px;
@@ -1424,7 +1423,7 @@ textarea {
   min-height: 44px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -1463,7 +1462,7 @@ textarea {
   min-height: 44px;
   padding: 8px 16px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -1516,12 +1515,11 @@ textarea {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow);
   justify-items: start;
 }
 
 .status-panel--error {
-  border-left: 4px solid var(--error);
+  border-left: 2px solid var(--error);
 }
 
 .status-panel .btn {
