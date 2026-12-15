@@ -71,14 +71,29 @@ test("the selector is identical and usable on all three pages, including guests"
   }
 });
 
-test("the stored theme is applied before first paint", async ({ page }) => {
+test("the inline head script applies the stored theme before the module loads", async ({ page }) => {
   await mockSession(page, 401);
   await page.addInitScript((key) => {
     localStorage.setItem(key, "dark");
-    document.addEventListener("DOMContentLoaded", () => {
-      window.__themeAtReady = document.documentElement.dataset.theme;
-    });
   }, KEY);
+  // Stall theme.mjs so only the inline head script can apply the theme; a
+  // module-based implementation would leave data-theme unset here.
+  await page.route("**/theme.mjs", () => {});
+  await page.goto("/web/cloud/index.html", { waitUntil: "commit" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(14, 20, 22)");
+  await expect(page.getByTestId("theme-select")).toHaveValue("system");
+});
+
+test("a manual theme persists across all three pages as a guest", async ({ page }) => {
+  await mockSession(page, 401);
   await page.goto("/web/cloud/index.html");
-  await expect.poll(() => page.evaluate(() => window.__themeAtReady)).toBe("dark");
+  await page.getByTestId("theme-select").selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  for (const name of ["voiceprints.html", "interview.html"]) {
+    await page.goto("/web/cloud/" + name);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(14, 20, 22)");
+    await expect(page.getByTestId("theme-select")).toHaveValue("dark");
+  }
 });

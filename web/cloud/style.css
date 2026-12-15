@@ -182,6 +182,11 @@ select {
   line-height: 16px;
 }
 
+.account-label {
+  flex: none;
+  white-space: nowrap;
+}
+
 .account-id {
   min-width: 0;
   overflow: hidden;
@@ -329,7 +334,7 @@ body.auth-guest .theme-select {
 }
 
 .recording-label {
-  color: var(--recording);
+  color: var(--signal-text);
 }
 
 .strip-meeting,
@@ -2043,7 +2048,7 @@ textarea {
 }
 .recorder-button.is-recording {
   background: var(--recording);
-  color: #fff;
+  color: var(--on-signal);
 }
 .recorder-button:disabled {
   opacity: 0.6;

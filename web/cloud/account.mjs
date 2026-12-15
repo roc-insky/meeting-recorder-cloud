@@ -4,9 +4,12 @@ export function renderMemberAccount(account, userId, logoutButton) {
   const doc = account.ownerDocument;
   const short = userId.length > 12 ? userId.slice(0, 8) + "…" + userId.slice(-2) : userId;
   const label = doc.createElement("span");
-  label.className = "account-id";
-  label.textContent = "账号 " + short;
-  account.replaceChildren(label, logoutButton);
+  label.className = "account-label";
+  label.textContent = "账号 ";
+  const id = doc.createElement("span");
+  id.className = "account-id";
+  id.textContent = short;
+  account.replaceChildren(label, id, logoutButton);
 }
 
 export function createAccountLogoutButton(doc, client, onLoggedOut) {
