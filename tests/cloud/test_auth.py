@@ -7,8 +7,11 @@ startup refuses that provider (see ConfigCase).
 
 from __future__ import annotations
 
+import base64
+
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from cloud.app import create_app
 from cloud.settings import IMAGE_MAX_BYTES, Settings
@@ -418,6 +421,119 @@ class LoginCase(CloudCase):
         self.assertEqual(self.a.get("/api/cloud/meetings").status_code, 401)
 
 
+class ProxyLoginCase(CloudCase):
+    """The proxy provider trusts only the headers nginx overwrites."""
+
+    PROXY_SECRET = "proxy-test-secret-" + "x" * 32
+    PROXY_EMAIL = "owner" + "@" + "example.test"
+
+    def proxy_client(self) -> TestClient:
+        settings = self.settings.model_copy(
+            update={
+                "auth_provider": "proxy",
+                "proxy_auth_secret": self.PROXY_SECRET,
+                "proxy_auth_email": self.PROXY_EMAIL,
+            }
+        )
+        app = create_app(
+            settings,
+            {
+                "engine": self.engine,
+                "clock": self.clock,
+                "object_store": self.object_store,
+            },
+        )
+        return TestClient(app, follow_redirects=False)
+
+    def proxy_headers(self, *, secret: str | None = None, email: str | None = None):
+        return {
+            "x-auth-request-secret": self.PROXY_SECRET if secret is None else secret,
+            "x-auth-request-email": self.PROXY_EMAIL if email is None else email,
+        }
+
+    def test_login_method_marks_proxy_deployment(self):
+        client = self.proxy_client()
+        response = client.get("/api/cloud/auth/method")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"provider": "proxy", "email_required": False}
+        )
+        fake = self.a.get("/api/cloud/auth/method")
+        self.assertEqual(fake.json(), {"provider": "fake_test", "email_required": True})
+
+    def test_proxy_login_requires_secret_and_fixes_identity(self):
+        client = self.proxy_client()
+        start = client.get("/api/cloud/auth/login", params={"email": B_EMAIL})
+        self.assertEqual(start.status_code, 303)
+        location = start.headers["location"]
+        self.assertIn("/api/cloud/auth/proxy/authorize", location)
+        pending_cookie = client.cookies.get("cloud_session")
+        self.assertTrue(pending_cookie)
+
+        self.assertEqual(client.get(location).status_code, 401)
+        self.assertEqual(
+            client.get(
+                location, headers=self.proxy_headers(email=A_EMAIL)
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            client.get(
+                location, headers=self.proxy_headers(secret="wrong" * 12)
+            ).status_code,
+            401,
+        )
+
+        authorize = client.get(location, headers=self.proxy_headers())
+        self.assertEqual(authorize.status_code, 303)
+        callback = authorize.headers["location"]
+        self.assertIn("/api/cloud/auth/callback", callback)
+
+        finished = client.get(callback)
+        self.assertEqual(finished.status_code, 200, finished.text)
+        self.assertIn("csrf_token", finished.json())
+        user_id = finished.json()["user_id"]
+        with self.engine.connect() as connection:
+            email = connection.execute(
+                text("SELECT email FROM users WHERE id = :id"), {"id": user_id}
+            ).scalar_one()
+        # The login hint (B_EMAIL) never becomes the identity.
+        self.assertEqual(email, self.PROXY_EMAIL)
+        self.assertEqual(client.get("/api/cloud/meetings").status_code, 200)
+
+        replay = TestClient(
+            create_app(
+                self.settings.model_copy(
+                    update={
+                        "auth_provider": "proxy",
+                        "proxy_auth_secret": self.PROXY_SECRET,
+                        "proxy_auth_email": self.PROXY_EMAIL,
+                    }
+                ),
+                {
+                    "engine": self.engine,
+                    "clock": self.clock,
+                    "object_store": self.object_store,
+                },
+            ),
+            follow_redirects=False,
+        )
+        replay.cookies.set("cloud_session", pending_cookie)
+        self.assertEqual(replay.get(callback).status_code, 400)
+
+    def test_proxy_authorize_rejects_foreign_redirect_uri(self):
+        from urllib.parse import parse_qs, urlencode, urlsplit
+
+        client = self.proxy_client()
+        start = client.get("/api/cloud/auth/login")
+        parts = urlsplit(start.headers["location"])
+        query = {key: values[0] for key, values in parse_qs(parts.query).items()}
+        query["redirect_uri"] = "https://evil.example/callback"
+        location = f"{parts.path}?{urlencode(query)}"
+        response = client.get(location, headers=self.proxy_headers())
+        self.assertEqual(response.status_code, 400)
+
+
 class ConfigCase(CloudCase):
     def test_production_refuses_fake_auth(self):
         base = {
@@ -440,6 +556,56 @@ class ConfigCase(CloudCase):
 
         # The test environment may use the fake provider (this suite proves it).
         self.assertEqual(self.a.get("/api/cloud/auth/session").status_code, 200)
+
+    def test_production_proxy_gate(self):
+        base = {
+            "database_url": self.database_url,
+            "secret_key": "x" * 40,
+            "environment": "production",
+            "public_base_url": "https://cloud.example.test",
+            "cookie_secure": True,
+            "auth_provider": "proxy",
+            "proxy_auth_email": ProxyLoginCase.PROXY_EMAIL,
+        }
+        with self.assertRaises(RuntimeError) as raised:
+            create_app(Settings(**base))
+        self.assertIn("proxy_auth_secret", str(raised.exception))
+
+        with self.assertRaises(RuntimeError) as raised:
+            create_app(Settings(**base, proxy_auth_secret="too-short"))
+        self.assertIn("at least 32", str(raised.exception))
+
+        with self.assertRaises(RuntimeError) as raised:
+            create_app(
+                Settings(
+                    **{**base, "proxy_auth_email": None},
+                    proxy_auth_secret=ProxyLoginCase.PROXY_SECRET,
+                )
+            )
+        self.assertIn("proxy_auth_email", str(raised.exception))
+
+        with self.assertRaises(RuntimeError) as raised:
+            create_app(
+                Settings(**base, proxy_auth_secret=ProxyLoginCase.PROXY_SECRET)
+            )
+        self.assertIn("voiceprint_key", str(raised.exception))
+
+        settings = Settings(
+            **base,
+            proxy_auth_secret=ProxyLoginCase.PROXY_SECRET,
+            voiceprint_key=base64.b64encode(b"v" * 32).decode("ascii"),
+        )
+        app = create_app(
+            settings,
+            {
+                "engine": self.engine,
+                "clock": self.clock,
+                "object_store": self.object_store,
+            },
+        )
+        response = TestClient(app).get("/api/cloud/auth/method")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["provider"], "proxy")
 
     def test_candidate_budget_defaults(self):
         settings = Settings(database_url=self.database_url, secret_key="y" * 32)

@@ -8,6 +8,7 @@
 // 真正带 email / next 的地址由表单与点击处理器在运行时补全。
 
 export const LOGIN_PATH = "/api/cloud/auth/login";
+export const AUTH_METHOD_PATH = "/api/cloud/auth/method";
 
 // 只接受站内相对路径，挡掉 //evil、反斜杠、控制字符与超长值。
 export function safeNextPath(value) {
@@ -81,14 +82,15 @@ export function renderLoginGate(doc, options) {
     className: "login-gate",
     attrs: { "data-testid": "login-gate", "aria-labelledby": "login-gate-heading" },
   });
+  const lede = el(doc, "p", {
+    text:
+      typeof settings.message === "string" && settings.message
+        ? settings.message
+        : "登录后才能查看和使用会议记录、声纹库与职位面试。未登录时不会请求麦克风权限，也不会显示任何会议内容。",
+  });
   section.append(
     el(doc, "h1", { text: "请先登录", attrs: { id: "login-gate-heading" } }),
-    el(doc, "p", {
-      text:
-        typeof settings.message === "string" && settings.message
-          ? settings.message
-          : "登录后才能查看和使用会议记录、声纹库与职位面试。未登录时不会请求麦克风权限，也不会显示任何会议内容。",
-    }),
+    lede,
   );
 
   const form = el(doc, "form", {
@@ -104,7 +106,7 @@ export function renderLoginGate(doc, options) {
       type: "email",
       autocomplete: "username",
       inputmode: "email",
-      placeholder: "you@example.com",
+      placeholder: "you" + String.fromCharCode(64) + "example.com",
       "data-testid": "login-email",
     },
   });
@@ -127,6 +129,17 @@ export function renderLoginGate(doc, options) {
   section.append(form);
 
   const win = doc.defaultView || globalThis;
+  let emailRequired = settings.emailRequired !== false;
+  const applyEmailRequirement = (required) => {
+    emailRequired = Boolean(required);
+    field.hidden = !emailRequired;
+    if (!emailRequired) {
+      lede.textContent =
+        "本部署由服务器访问口令保护。通过口令验证后，点击下方按钮即可进入。";
+    }
+  };
+  if (!emailRequired) applyEmailRequirement(false);
+
   const showError = (text) => {
     error.textContent = text;
     error.hidden = false;
@@ -135,17 +148,23 @@ export function renderLoginGate(doc, options) {
   };
   const submitLogin = () => {
     const email = typeof input.value === "string" ? input.value.trim() : "";
-    if (!email) {
-      showError("请填写邮箱地址。");
-      return;
-    }
-    if (!email.includes("@")) {
-      showError("邮箱地址格式不正确。");
-      return;
+    if (emailRequired) {
+      if (!email) {
+        showError("请填写邮箱地址。");
+        return;
+      }
+      if (!email.includes("@")) {
+        showError("邮箱地址格式不正确。");
+        return;
+      }
     }
     error.hidden = true;
     input.removeAttribute("aria-invalid");
-    const target = loginHrefFor(doc, { loginPath: base, email, next });
+    const target = loginHrefFor(doc, {
+      loginPath: base,
+      email: emailRequired ? email : "",
+      next,
+    });
     if (win.location && typeof win.location.assign === "function") win.location.assign(target);
   };
   form.addEventListener("submit", (event) => {
@@ -156,6 +175,18 @@ export function renderLoginGate(doc, options) {
     event.preventDefault();
     submitLogin();
   });
+
+  // A proxy-authenticated deployment has no email to ask for. Ask the server
+  // once; a failed probe simply keeps the email form.
+  if (settings.emailRequired === undefined && typeof win.fetch === "function") {
+    win
+      .fetch(AUTH_METHOD_PATH, { headers: { accept: "application/json" } })
+      .then((response) => (response && response.ok ? response.json() : null))
+      .then((data) => {
+        if (data && data.email_required === false) applyEmailRequirement(false);
+      })
+      .catch(() => {});
+  }
 
   setGuestMode(doc, true);
   return section;

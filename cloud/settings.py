@@ -42,6 +42,13 @@ class Settings(BaseModel):
     secret_key: str = Field(min_length=16)
     environment: Literal["development", "test", "production"] = "development"
     auth_provider: str = "fake_test"
+    #: Shared secret nginx presents on /api/cloud/auth/proxy/authorize when
+    #: auth_provider="proxy". The API is loopback-only, so this header is the
+    #: proof that the request really came through the authenticating proxy.
+    proxy_auth_secret: str | None = Field(default=None, repr=False)
+    #: The single identity the proxy authenticates. nginx overwrites the
+    #: email header for every request, so it cannot be chosen by the client.
+    proxy_auth_email: str | None = None
 
     cookie_secure: bool = True
     session_ttl_s: int = Field(default=43200, gt=0)
@@ -153,6 +160,16 @@ class Settings(BaseModel):
             raise ValueError("public_base_url must be an http(s) origin without a path")
         return normalized
 
+    @field_validator("proxy_auth_email")
+    @classmethod
+    def _proxy_email_is_an_address(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not normalized or "@" not in normalized or len(normalized) > 320:
+            raise ValueError("proxy_auth_email must be an email address")
+        return normalized
+
     @field_validator("secret_key")
     @classmethod
     def _secret_not_blank(cls, value: str) -> str:
@@ -244,11 +261,21 @@ class Settings(BaseModel):
                 "production startup must refuse the fake identity provider "
                 "(gate G1: real provider not selected)"
             )
+        if self.auth_provider == "proxy":
+            if not self.proxy_auth_secret or len(self.proxy_auth_secret) < 32:
+                raise RuntimeError(
+                    "production proxy auth requires proxy_auth_secret of at least 32 characters"
+                )
+            if not self.proxy_auth_email:
+                raise RuntimeError(
+                    "production proxy auth requires proxy_auth_email"
+                )
+            self._require_voiceprint_key_for_production()
+            return
         raise RuntimeError(
             f"identity provider {self.auth_provider!r} is not implemented "
             "(gate G1: real provider not selected)"
         )
-        self._require_voiceprint_key_for_production()
 
     def _require_voiceprint_key_for_production(self) -> None:
         # Kept separate from validate_for_startup so the identity-provider gate
@@ -273,6 +300,8 @@ class Settings(BaseModel):
             secret_key=secret_key,
             environment=env.get("CLOUD_ENVIRONMENT", "development"),
             auth_provider=env.get("CLOUD_AUTH_PROVIDER", "fake_test"),
+            proxy_auth_secret=env.get("CLOUD_PROXY_AUTH_SECRET") or None,
+            proxy_auth_email=env.get("CLOUD_PROXY_AUTH_EMAIL") or None,
             cookie_secure=_env_bool(env.get("CLOUD_COOKIE_SECURE"), default=True),
             public_base_url=env.get("CLOUD_PUBLIC_BASE_URL") or None,
             host=env.get("CLOUD_HOST", "127.0.0.1"),

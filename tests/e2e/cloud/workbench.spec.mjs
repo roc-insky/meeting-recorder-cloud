@@ -95,6 +95,7 @@ async function mockApi(page, options = {}) {
   };
   const state = {
     sessionStatus: options.sessionStatus ?? 200,
+    authMethod: options.authMethod ?? { provider: "fake_test", email_required: true },
     meetingsStatus: options.meetingsStatus ?? 200,
     meetings: meetings.map((meeting) => ({ ...meeting })),
     transcripts,
@@ -120,6 +121,11 @@ async function mockApi(page, options = {}) {
     const url = new URL(request.url());
     const path = url.pathname;
     const method = request.method();
+
+    if (path === "/api/cloud/auth/method") {
+      await json(route, state.authMethod);
+      return;
+    }
 
     if (path === "/api/cloud/auth/session") {
       state.sessionRequests += 1;
@@ -1151,6 +1157,22 @@ test("expired session shows the login gate and no meeting content", async ({ pag
   await expect(page.getByTestId("audio-player")).toHaveCount(0);
   expect(state.listRequests).toBe(0);
   expect(state.audioRequests).toBe(0);
+});
+
+test("proxy deployment hides the email field on the login gate", async ({ page }) => {
+  await mockApi(page, {
+    sessionStatus: 401,
+    authMethod: { provider: "proxy", email_required: false },
+  });
+  await page.goto(WORKBENCH);
+
+  await expect(page.getByTestId("login-gate")).toBeVisible();
+  await expect(page.getByTestId("login-email")).toBeHidden();
+  await expect(page.getByTestId("login-gate")).toContainText("服务器访问口令");
+  await expect(page.getByTestId("login-link")).toHaveAttribute(
+    "href",
+    ORIGIN + "/api/cloud/auth/login",
+  );
 });
 
 test("list failure shows a retry affordance and recovers", async ({ page }) => {

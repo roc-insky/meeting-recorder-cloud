@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import secrets
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
@@ -81,6 +82,37 @@ class IdentityProvider(Protocol):
     ) -> Identity: ...
 
 
+def _issue_identity_code(key: bytes, *, email: str, now: datetime) -> str:
+    payload = json.dumps(
+        {"email": email.strip().lower(), "issued_at": int(now.timestamp()), "nonce": secrets.token_urlsafe(12)},
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    body = b64url_encode(payload)
+    signature = b64url_encode(hmac.new(key, body.encode("ascii"), hashlib.sha256).digest())
+    return f"{body}.{signature}"
+
+
+def _read_identity_code(key: bytes, *, code: str, now: datetime) -> Identity:
+    try:
+        body, signature = code.split(".", 1)
+        expected = b64url_encode(
+            hmac.new(key, body.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not secrets.compare_digest(signature, expected):
+            raise IdentityError("bad signature")
+        payload = json.loads(b64url_decode(body))
+        email = str(payload["email"]).strip().lower()
+        issued_at = int(payload["issued_at"])
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise IdentityError("malformed code") from exc
+    if not email or "@" not in email or len(email) > 320:
+        raise IdentityError("invalid identity")
+    if issued_at > int(now.timestamp()) + 60:
+        raise IdentityError("code issued in the future")
+    return Identity(subject=f"email:{email}", email=email)
+
+
 class FakeIdentityProvider:
     """Test-only provider: self-issued HMAC-signed codes, no network, no OAuth.
 
@@ -101,38 +133,72 @@ class FakeIdentityProvider:
         return f"{self._authorize_path}?{urlencode(query)}"
 
     def issue_code(self, *, email: str, now: datetime) -> str:
-        payload = json.dumps(
-            {"email": email.strip().lower(), "issued_at": int(now.timestamp()), "nonce": secrets.token_urlsafe(12)},
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-        body = b64url_encode(payload)
-        signature = b64url_encode(hmac.new(self._key, body.encode("ascii"), hashlib.sha256).digest())
-        return f"{body}.{signature}"
+        return _issue_identity_code(self._key, email=email, now=now)
 
     def identity_from_callback(self, *, code: str, state: str, now: datetime) -> Identity:
-        try:
-            body, signature = code.split(".", 1)
-            expected = b64url_encode(
-                hmac.new(self._key, body.encode("ascii"), hashlib.sha256).digest()
-            )
-            if not secrets.compare_digest(signature, expected):
-                raise IdentityError("bad signature")
-            payload = json.loads(b64url_decode(body))
-            email = str(payload["email"]).strip().lower()
-            issued_at = int(payload["issued_at"])
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-            raise IdentityError("malformed code") from exc
-        if not email or "@" not in email or len(email) > 320:
-            raise IdentityError("invalid identity")
-        if issued_at > int(now.timestamp()) + 60:
-            raise IdentityError("code issued in the future")
-        return Identity(subject=f"email:{email}", email=email)
+        return _read_identity_code(self._key, code=code, now=now)
+
+
+class ProxyIdentityProvider:
+    """Single-identity provider for an authenticating reverse proxy.
+
+    The proxy (nginx) validates an HTTP Basic credential and then overwrites
+    two request headers on the authorize endpoint: the configured email and a
+    shared secret. The provider only accepts the secret it was built with and
+    always issues a code for the configured email, never for a caller-supplied
+    one. Because the API listens on loopback and nginx overwrites both headers,
+    a client cannot choose an identity by forging headers.
+    """
+
+    EMAIL_HEADER = "x-auth-request-email"
+    SECRET_HEADER = "x-auth-request-secret"
+
+    def __init__(
+        self,
+        secret: str,
+        email: str,
+        authorize_path: str = "/api/cloud/auth/proxy/authorize",
+    ) -> None:
+        self._key = secret.encode("utf-8")
+        self._secret = secret
+        self.email = email.strip().lower()
+        self._authorize_path = authorize_path
+
+    def authorize_url(
+        self, *, state: str, redirect_uri: str, login_hint: str | None
+    ) -> str:
+        # No identity hint is forwarded: the proxy owns the identity.
+        return f"{self._authorize_path}?{urlencode({'state': state, 'redirect_uri': redirect_uri})}"
+
+    def trusted_email(self, headers: Mapping[str, str]) -> str | None:
+        secret = headers.get(self.SECRET_HEADER)
+        email = headers.get(self.EMAIL_HEADER)
+        if not isinstance(secret, str) or not isinstance(email, str):
+            return None
+        if not secrets.compare_digest(secret, self._secret):
+            return None
+        if not secrets.compare_digest(email.strip().lower(), self.email):
+            return None
+        return self.email
+
+    def issue_code(self, *, email: str, now: datetime) -> str:
+        return _issue_identity_code(self._key, email=email, now=now)
+
+    def identity_from_callback(self, *, code: str, state: str, now: datetime) -> Identity:
+        return _read_identity_code(self._key, code=code, now=now)
 
 
 def build_identity_provider(settings: Settings) -> IdentityProvider:
     if settings.auth_provider == "fake_test":
         return FakeIdentityProvider(settings.secret_key)
+    if settings.auth_provider == "proxy":
+        if not settings.proxy_auth_secret or not settings.proxy_auth_email:
+            raise RuntimeError(
+                "proxy identity provider requires proxy_auth_secret and proxy_auth_email"
+            )
+        return ProxyIdentityProvider(
+            settings.proxy_auth_secret, settings.proxy_auth_email
+        )
     raise RuntimeError(
         f"identity provider {settings.auth_provider!r} is not implemented "
         "(gate G1: real provider not selected)"
@@ -352,6 +418,61 @@ def start_login(
     if next_path is not None:
         _set_login_next_cookie(response, settings, next_path)
     return response
+
+
+@router.get("/method")
+def login_method(request: Request) -> Response:
+    """Public description of the login screen this deployment needs.
+
+    Proxy deployments have no email field: the reverse proxy already proved
+    the single identity, so the gate offers one button.
+    """
+    provider = _settings(request).auth_provider
+    return JSONResponse(
+        {
+            "provider": provider,
+            "email_required": provider != "proxy",
+        }
+    )
+
+
+@router.get("/proxy/authorize")
+def proxy_authorize(
+    request: Request,
+    state: str,
+    redirect_uri: str | None = None,
+    db: Session = Depends(get_db),
+) -> Response:
+    """Proxy-owned consent step: trust only the headers nginx overwrites."""
+    provider = _provider(request)
+    if not isinstance(provider, ProxyIdentityProvider):
+        raise NotFoundError()
+
+    email = provider.trusted_email(request.headers)
+    if email is None:
+        raise UnauthorizedError("login_failed")
+
+    settings = _settings(request)
+    token = request.cookies.get(settings.session_cookie_name)
+    row = db.get(AuthSession, hash_session_token(token)) if token else None
+    now = _now(request)
+    if (
+        row is None
+        or row.user_id is not None
+        or row.consumed_at is not None
+        or row.state is None
+        or row.expires_at <= now
+        or not secrets.compare_digest(row.state, state)
+    ):
+        raise InvalidRequestError("invalid_login_state")
+
+    expected_redirect = callback_url(request)
+    if redirect_uri is not None and redirect_uri != expected_redirect:
+        raise InvalidRequestError("invalid_redirect_uri")
+
+    code = provider.issue_code(email=email, now=now)
+    location = f"{expected_redirect}?{urlencode({'code': code, 'state': state})}"
+    return RedirectResponse(location, status_code=303)
 
 
 @router.get("/fake/authorize")

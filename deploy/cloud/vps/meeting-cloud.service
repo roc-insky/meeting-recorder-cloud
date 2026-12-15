@@ -1,0 +1,33 @@
+# systemd unit for the loopback-only cloud API.
+#
+# Install to /etc/systemd/system/meeting-cloud.service and run as the same
+# unprivileged account that owns /var/lib/meeting-recorder (ubuntu here).
+# nginx terminates TLS and is the only process allowed to reach 127.0.0.1:8300.
+
+[Unit]
+Description=Meeting recorder cloud API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/meeting-recorder
+EnvironmentFile=/etc/meeting-cloud/cloud.env
+ExecStart=/opt/meeting-recorder/.venv/bin/python -m cloud.main
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/meeting-recorder
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
