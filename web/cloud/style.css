@@ -2059,7 +2059,7 @@ textarea {
   color: var(--muted);
 }
 .recorder-status[data-tone="error"] { color: var(--error); }
-.recorder-status[data-tone="recording"] { color: var(--recording); font-weight: 600; }
+.recorder-status[data-tone="recording"] { color: var(--signal-text); font-weight: 600; }
 .recorder-status[data-tone="success"] { color: var(--success); }
 .recorder-status[data-tone="warning"] { color: var(--warning); }
 .recorder-note {
