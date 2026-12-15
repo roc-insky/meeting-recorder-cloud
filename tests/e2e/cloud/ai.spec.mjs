@@ -163,7 +163,7 @@ for (const width of [1440, 768, 390, 480, 481]) {
       }
       await expect(body).toHaveCSS("gap", "12px");
       await expect(page.locator(heading)).toHaveCSS("font-size", "20px");
-      await expect(page.locator(heading)).toHaveCSS("font-weight", "700");
+      await expect(page.locator(heading)).toHaveCSS("font-weight", "600");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     };
     await checkCard(placeholder, "#result-placeholder-heading");
@@ -177,6 +177,73 @@ for (const width of [1440, 768, 390, 480, 481]) {
   });
 }
 
+// Catches the interview page drifting off the registration skeleton: same 1360px
+// page width, 288 / 1fr / 344 columns, 1px column rules and a 2px rail on the
+// selected position. The editor stays the page's one solid instrument panel.
+test("shares the registration skeleton and rails the selected position", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApi(page);
+  await openInterview(page);
+
+  const grid = page.locator(".page-grid--interview");
+  const columns = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const style = (selector) => getComputedStyle(document.querySelector(selector));
+    const main = box('[data-testid="interview-main"]');
+    const mainStyle = style('[data-testid="interview-main"]');
+    return {
+      template: style(".page-grid--interview").gridTemplateColumns,
+      rail: box('[data-testid="interview-rail"]').width,
+      main: main.width,
+      mainInner: main.width - parseFloat(mainStyle.paddingLeft) - parseFloat(mainStyle.paddingRight),
+      side: box('[data-testid="interview-side"]').width,
+      railRule: style('[data-testid="interview-rail"]').borderRightWidth,
+      sideRule: style('[data-testid="interview-side"]').borderLeftWidth,
+    };
+  });
+  expect(columns.template).toBe("288px 680px 344px");
+  expect(columns.rail).toBe(288);
+  expect(columns.main).toBe(680);
+  expect(columns.mainInner).toBe(624);
+  expect(columns.side).toBe(344);
+  expect(columns.railRule).toBe("1px");
+  expect(columns.sideRule).toBe("1px");
+
+  const selected = page.locator('[data-testid="position-item"][aria-current="true"]');
+  await expect(selected).toBeVisible();
+  await expect(selected).toHaveCSS("border-left-width", "2px");
+  await expect(selected).toHaveCSS("border-left-color", "rgb(36, 71, 255)");
+  await expect(selected).toHaveCSS("background-color", "rgb(238, 241, 255)");
+  await expect(selected).toHaveCSS("border-radius", "0px");
+  await expect(selected.locator(".position-item-title")).toHaveCSS("color", "rgb(36, 71, 255)");
+  await expect(page.getByTestId("selected-position-type")).toHaveCSS("font-family", /mono/);
+  await expect(page.getByTestId("selected-position-type")).toHaveCSS("border-radius", "0px");
+
+  await page.setViewportSize({ width: 768, height: 900 });
+  await expect(grid).toHaveCSS("grid-template-columns", "240px 480px");
+  const stacked = await page.evaluate(() => ({
+    railTop: document.querySelector('[data-testid="interview-rail"]').getBoundingClientRect().top,
+    sideTop: document.querySelector('[data-testid="interview-side"]').getBoundingClientRect().top,
+    sideWidth: document.querySelector('[data-testid="interview-side"]').getBoundingClientRect().width,
+  }));
+  expect(stacked.sideTop).toBeGreaterThan(stacked.railTop);
+  expect(stacked.sideWidth).toBe(720);
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(grid).toHaveCSS("grid-template-columns", "358px");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("position-create-open").click();
+  const editor = page.getByTestId("position-editor");
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveCSS("border-top-width", "1px");
+  await expect(editor).toHaveCSS("border-top-style", "solid");
+  await expect(editor).toHaveCSS("border-radius", "6px");
+  await expect(editor).toHaveCSS("padding", "16px");
+  await expect(editor.locator("h2")).toHaveCSS("font-size", "17px");
+  await expect(editor.locator("h2")).toHaveCSS("font-weight", "600");
+});
+
 // Catches shared Markdown rules flattening heading and explanation hierarchy.
 test("sidebar markdown hierarchy and explanation styles", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -186,10 +253,12 @@ test("sidebar markdown hierarchy and explanation styles", async ({ page }) => {
   const result = page.getByTestId("result-markdown");
   await expect(result).toHaveCSS("padding", "20px");
   await expect(result).toHaveCSS("max-height", "558px");
+  await expect(result).toHaveCSS("font-size", "14px");
+  await expect(result).toHaveCSS("line-height", "24px");
   for (const [tag, size, left, top] of [["h1", "20px", "0px", "0px"], ["h2", "17px", "3px", "20px"], ["h3", "15px", "0px", "20px"]]) {
     const heading = result.locator(tag);
     await expect(heading).toHaveCSS("font-size", size);
-    await expect(heading).toHaveCSS("font-weight", "700");
+    await expect(heading).toHaveCSS("font-weight", "600");
     await expect(heading).toHaveCSS("border-left-width", left);
     await expect(heading).toHaveCSS("margin-top", top);
     await expect(heading).toHaveCSS("margin-bottom", "10px");
@@ -232,6 +301,7 @@ for (const colorScheme of ["light", "dark"]) {
       const result = page.getByTestId("result-markdown");
       await expect(result).toHaveCSS("padding", width <= 480 ? "16px" : "20px");
       await expect(result.locator("strong").first()).toHaveCSS("color", colorScheme === "light" ? "rgb(36, 71, 255)" : "rgb(140, 160, 255)");
+      await expect(result.locator("pre")).toHaveCSS("background-color", colorScheme === "light" ? "rgb(236, 239, 237)" : "rgb(26, 34, 35)");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(await result.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
       expect(await result.locator("pre").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
@@ -502,6 +572,9 @@ test("fits 320px, keeps 44px targets and honors dark mode", async ({ page }) => 
     ),
   );
   for (const target of heights) expect(target.height).toBeGreaterThanOrEqual(44);
+
+  // iOS 会在 16px 以下的输入框上自动放大页面；职位名称输入框保持 16px。
+  await expect(page.getByTestId("position-title")).toHaveCSS("font-size", "16px");
 
   await page.emulateMedia({ colorScheme: "dark" });
   const colors = await page.evaluate(() => {

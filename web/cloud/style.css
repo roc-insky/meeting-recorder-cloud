@@ -2183,14 +2183,29 @@ textarea {
   }
 }
 
-/* --- Interview (视觉草案，未获 G4 批准) --- */
+/* --- 职位与面试：行式列表 + 可滚动结果面板 --- */
 
 .interview {
   display: grid;
   gap: 16px;
   width: 100%;
-  max-width: 960px;
+  max-width: 1360px;
   min-width: 0;
+}
+
+/* 页内面板默认不再做成卡片：三栏之间只靠 1px 竖线与留白分隔。 */
+.interview-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.interview-panel .panel-body {
+  padding: 0;
+  gap: 12px;
 }
 
 .interview .panel-body {
@@ -2209,13 +2224,16 @@ textarea {
 
 .interview-section-head h2 {
   margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
-/* 左栏职位列表：点击标题在中栏看详情 */
+/* 左栏职位列表：行式条目，选中时 2px 蓝色左轨 + 浅色底 + 蓝色标题。 */
 .position-list {
   display: grid;
-  gap: 6px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2224,6 +2242,7 @@ textarea {
 
 .position-list-item {
   min-width: 0;
+  border-bottom: 1px solid var(--border);
 }
 
 .position-item {
@@ -2231,49 +2250,61 @@ textarea {
   gap: 2px;
   width: 100%;
   min-height: 44px;
-  padding: 8px 10px;
+  padding: 12px 12px 12px 14px;
   text-align: left;
   font: inherit;
   color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: none;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0;
   cursor: pointer;
   min-width: 0;
 }
 
 .position-item:hover {
-  border-color: var(--primary);
-  background: var(--muted-bg);
+  background: var(--surface-2);
 }
 
 .position-item:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .position-item.is-selected {
-  border-color: var(--primary);
-  background: var(--muted-bg);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background: var(--accent-wash);
+  border-left-color: var(--accent);
+}
+
+.position-item.is-selected:hover {
+  background: var(--accent-wash);
 }
 
 .position-item-title {
-  font-weight: 600;
   font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
   overflow-wrap: anywhere;
+}
+
+.position-item.is-selected .position-item-title {
+  color: var(--accent);
 }
 
 .position-item-type {
   color: var(--muted);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .position-empty {
   margin: 0;
 }
 
-/* 中栏职位详情：超过视口一半时折叠 */
+/* 中栏职位详情：超过视口一半时折叠，正文不再套一层底色卡片。 */
 .position-detail {
   scroll-margin-top: 12px;
 }
@@ -2284,10 +2315,11 @@ textarea {
 
 .position-summary {
   position: relative;
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  background: var(--muted-bg);
   min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
   overflow-wrap: anywhere;
   overflow: hidden;
 }
@@ -2298,7 +2330,7 @@ textarea {
   inset: auto 0 0;
   height: 48px;
   pointer-events: none;
-  background: linear-gradient(to bottom, transparent, var(--muted-bg));
+  background: linear-gradient(to bottom, transparent, var(--bg));
 }
 
 .position-summary p {
@@ -2306,35 +2338,38 @@ textarea {
 }
 
 .position-summary p + p {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .position-summary-title {
-  font-weight: 700;
-  font-size: 20px;
-  line-height: 1.35;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
 }
 
 .position-summary-meta {
   display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
   color: var(--muted);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.position-summary-requirements {
-  margin-top: 10px !important;
+.position-summary .position-summary-requirements {
+  margin-top: 8px;
   color: var(--text);
-  font-size: 14px;
-  line-height: 1.75;
+  font-size: 13px;
+  line-height: 22px;
   white-space: pre-wrap;
 }
 
-/* 展开/折叠：详情卡片右下角，普通按钮大小 */
+/* 展开/折叠：右对齐文字按钮，32px 命中区。 */
 .position-detail-foot {
   display: flex;
   justify-content: flex-end;
@@ -2344,51 +2379,89 @@ textarea {
 .position-detail .position-detail-toggle {
   flex: 0 0 auto;
   width: auto;
-  min-height: 34px;
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.2;
 }
 
-/* 中栏新建职位表单：作为独立卡片，不再挤在左栏 */
+.position-detail .position-detail-toggle:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* 中栏新建职位表单：全页唯一的实心表单面板。 */
+.position-editor {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
 .position-editor .panel-body {
-  gap: 10px;
+  padding: 0;
+  gap: 12px;
 }
 
 .position-editor h2 {
   margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
 }
 
-/* 右栏面试题：卡片化 + 可滚动正文 */
+.page-main .interview-panel .panel-body > h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.page-main .field-hint {
+  line-height: 22px;
+}
+
+/* 右栏：结果面板保留 1px 边框 + 表面色，正文在面板内部滚动。 */
 .page-grid--interview .page-side .panel-body {
   padding: 24px;
   gap: 12px;
 }
 
-.page-grid--interview .page-side .panel-body > h2 {
+.page-side .interview-section-head h2 {
   margin: 0;
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.4;
+}
+
+.page-side .panel-body > h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.page-side .result-panel {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .page-grid--interview .page-side .interview-result-hint {
   margin: 0;
   padding: 12px;
-  border-radius: var(--radius);
-  background: var(--muted-bg);
+  border-radius: 4px;
+  background: var(--surface-2);
   color: var(--muted);
   font-size: 14px;
   line-height: 1.75;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 480px) {
-  .page-grid--interview .page-side .panel-body {
-    padding: 16px;
-  }
 }
 
 .page-grid--interview .page-side .result-panel .form-status {
@@ -2396,90 +2469,162 @@ textarea {
   font-size: 13px;
 }
 
-.page-grid--interview .page-side .result-panel .markdown {
+/* 结果 Markdown：只作用于结果面板，不影响工作台 AI 侧栏。 */
+.result-panel .markdown {
   max-height: 62vh;
-  overflow: auto;
   padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px rgba(15, 118, 110, 0.04);
+  overflow: auto;
   overscroll-behavior: contain;
+  font-size: 14px;
+  line-height: 24px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.page-grid--interview .page-side .result-panel .markdown h1,
-.page-grid--interview .page-side .result-panel .markdown h2,
-.page-grid--interview .page-side .result-panel .markdown h3 {
+.result-panel .markdown h1,
+.result-panel .markdown h2,
+.result-panel .markdown h3 {
   margin: 20px 0 10px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.4;
 }
 
-.page-grid--interview .page-side .result-panel .markdown h1 {
-  font-size: 20px;
-  padding: 0 0 12px;
-  border-left: none;
-  border-bottom: 1px solid var(--border);
-}
-
-.page-grid--interview .page-side .result-panel .markdown h2 {
-  font-size: 17px;
-  padding-left: 10px;
-  border-left: 3px solid var(--primary);
-}
-
-.page-grid--interview .page-side .result-panel .markdown h3 {
-  font-size: 15px;
-  padding-left: 0;
-  border-left: none;
-}
-
-.page-grid--interview .page-side .result-panel .markdown h1:first-child,
-.page-grid--interview .page-side .result-panel .markdown h2:first-child,
-.page-grid--interview .page-side .result-panel .markdown h3:first-child {
+.result-panel .markdown h1:first-child,
+.result-panel .markdown h2:first-child,
+.result-panel .markdown h3:first-child {
   margin-top: 0;
 }
 
-.page-grid--interview .page-side .result-panel .markdown p {
-  margin: 0 0 14px;
-  line-height: 1.75;
+.result-panel .markdown h1 {
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 20px;
 }
 
-.page-grid--interview .page-side .result-panel .markdown strong {
-  color: var(--primary);
+.result-panel .markdown h2 {
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+  font-size: 17px;
+}
+
+.result-panel .markdown h3 {
+  font-size: 15px;
+}
+
+.result-panel .markdown p {
+  margin: 0 0 14px;
+  line-height: 24px;
+}
+
+.result-panel .markdown strong {
+  color: var(--accent);
   font-weight: 700;
 }
 
-@media (max-width: 480px) {
-  .page-grid--interview .page-side .result-panel .markdown {
-    padding: 16px;
-  }
-}
-
-.page-grid--interview .page-side .result-panel .markdown ul,
-.page-grid--interview .page-side .result-panel .markdown ol {
+.result-panel .markdown ul,
+.result-panel .markdown ol {
+  margin: 0 0 14px;
   padding-left: 1.4em;
 }
 
-.page-grid--interview .page-side .result-panel .markdown li + li {
+.result-panel .markdown li {
+  margin: 0;
+}
+
+.result-panel .markdown li + li {
   margin-top: 8px;
 }
 
-.page-grid--interview .page-side .result-panel .markdown blockquote {
-  margin: 0 0 12px;
-  padding: 8px 12px;
-  border-left: 3px solid var(--border);
-  color: var(--muted);
-  background: var(--muted-bg);
-  border-radius: 0 var(--radius) var(--radius) 0;
+.result-panel .markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
 }
 
-.page-grid--interview .page-side .result-panel .markdown hr {
-  border: none;
+.result-panel .markdown pre {
+  max-width: 100%;
+  margin: 0 0 14px;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.result-panel .markdown pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.result-panel .markdown blockquote {
+  margin: 0 0 14px;
+  padding: 0 0 0 12px;
+  border: 0;
+  border-left: 3px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.result-panel .markdown hr {
+  border: 0;
   border-top: 1px solid var(--border);
   margin: 14px 0;
 }
 
+.result-panel .markdown a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+/* 按钮：主操作 44px；展开/折叠、复制/清空为 32px 文字按钮。 */
+.interview .btn {
+  border-radius: 4px;
+}
+
+.interview-section-head .btn {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.interview-section-head .btn:hover {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.interview .form-actions .btn:not(.btn--primary),
+.result-panel .form-actions .btn:not(.btn--primary) {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.interview .form-actions .btn:not(.btn--primary):hover,
+.result-panel .form-actions .btn:not(.btn--primary):hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* 附件：文件行 + 图片行，44px 行高、1px 分隔线。 */
 .file-input {
   min-height: 44px;
   padding: 10px;
@@ -2487,7 +2632,7 @@ textarea {
 
 .image-list {
   display: grid;
-  gap: 6px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2497,14 +2642,21 @@ textarea {
 .image-item {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 4px 12px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--muted-bg);
-  font-size: 14px;
+  gap: 2px 12px;
+  min-height: 44px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 20px;
   min-width: 0;
+}
+
+.image-item:first-child {
+  border-top: 1px solid var(--border);
 }
 
 .image-name,
@@ -2515,6 +2667,8 @@ textarea {
 
 .image-size {
   color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2584,6 +2738,7 @@ textarea {
 @media (max-width: 560px) {
   .interview-section-head .btn {
     width: 100%;
+    min-height: 44px;
   }
 
   .interview .form-actions .btn {
@@ -2592,8 +2747,21 @@ textarea {
 }
 
 @media (max-width: 480px) {
-  .interview .panel-body {
-    padding: 12px;
+  .page-grid--interview .page-side .panel-body {
+    padding: 16px;
+  }
+
+  .result-panel .markdown {
+    padding: 16px;
+  }
+
+  .interview .form-actions .btn:not(.btn--primary),
+  .result-panel .form-actions .btn:not(.btn--primary) {
+    min-height: 44px;
+  }
+
+  .interview .position-item-title {
+    font-size: 16px;
   }
 }
 
@@ -2797,7 +2965,7 @@ textarea {
 }
 
 .interview {
-  max-width: 1248px;
+  max-width: 1360px;
 }
 
 /* 三栏页面骨架：列间用空隙 + 1px 竖线分隔，而不是卡片缝。 */
