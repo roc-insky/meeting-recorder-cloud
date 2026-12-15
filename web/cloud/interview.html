@@ -3,6 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#F2F4F3" />
+    <script>
+      (() => {
+        const t = (() => { try { return localStorage.getItem("meeting-recorder.theme"); } catch { return null; } })();
+        document.documentElement.dataset.theme = t === "light" || t === "dark" ? t : "system";
+      })();
+    </script>
     <title>职位与面试</title>
     <!-- 视觉草案，未获 G4 批准：本页只落实真实接口、可达性与私密临时生成。 -->
     <link rel="stylesheet" href="./style.css" />
@@ -17,10 +24,18 @@
         <a href="./interview.html" aria-current="page">职位与面试</a>
       </nav>
       <div id="account" class="account" aria-live="polite"></div>
+      <select id="theme-select" class="theme-select" data-testid="theme-select" aria-label="界面主题">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
     </header>
     <main id="interview-root" class="voiceprints-root" tabindex="-1"></main>
     <script type="module">
       import { mountInterview } from "./interview.mjs";
+      import { initTheme } from "./theme.mjs";
+
+      initTheme();
       mountInterview(document.getElementById("interview-root"));
     </script>
   </body>

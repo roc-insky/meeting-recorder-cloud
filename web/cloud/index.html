@@ -3,6 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#F2F4F3" />
+    <script>
+      (() => {
+        const t = (() => { try { return localStorage.getItem("meeting-recorder.theme"); } catch { return null; } })();
+        document.documentElement.dataset.theme = t === "light" || t === "dark" ? t : "system";
+      })();
+    </script>
     <title>云端会议工作台</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
@@ -16,6 +23,11 @@
         <a href="./interview.html">职位与面试</a>
       </nav>
       <div id="account" class="account" aria-live="polite"></div>
+      <select id="theme-select" class="theme-select" data-testid="theme-select" aria-label="界面主题">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
     </header>
     <main id="workbench-root" class="workbench-root" tabindex="-1"></main>
     <script type="module">
@@ -23,6 +35,9 @@
       import { mountWorkbench } from "./workbench.mjs";
       import { mountRecorder } from "./recorder.mjs";
       import { currentPath, renderLoginGate, setGuestMode } from "./gate.mjs";
+      import { initTheme } from "./theme.mjs";
+
+      initTheme();
 
       const root = document.getElementById("workbench-root");
       const client = createCloudSession();

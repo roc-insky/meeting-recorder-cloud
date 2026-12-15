@@ -3,6 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#F2F4F3" />
+    <script>
+      (() => {
+        const t = (() => { try { return localStorage.getItem("meeting-recorder.theme"); } catch { return null; } })();
+        document.documentElement.dataset.theme = t === "light" || t === "dark" ? t : "system";
+      })();
+    </script>
     <title>我的声纹库</title>
     <!-- 视觉草案，未获 G4 批准：本页仅落实可达性与真实状态，未进行视觉签收。 -->
     <link rel="stylesheet" href="./style.css" />
@@ -17,6 +24,11 @@
         <a href="./interview.html">职位与面试</a>
       </nav>
       <div id="account" class="account" aria-live="polite"></div>
+      <select id="theme-select" class="theme-select" data-testid="theme-select" aria-label="界面主题">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
     </header>
     <main id="voiceprints-root" class="voiceprints-root" tabindex="-1"></main>
 
@@ -110,6 +122,9 @@
 
     <script type="module">
       import { mountVoiceprints } from "./voiceprints.mjs";
+      import { initTheme } from "./theme.mjs";
+
+      initTheme();
       mountVoiceprints(document.getElementById("voiceprints-root"));
     </script>
   </body>

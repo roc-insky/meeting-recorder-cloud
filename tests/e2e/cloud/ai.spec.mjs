@@ -226,12 +226,12 @@ for (const colorScheme of ["light", "dark"]) {
       await mockApi(page, { interviewBody: { markdown } });
       await openInterview(page);
       const hint = page.locator(".interview-result-hint");
-      await expect(hint).toHaveCSS("background-color", colorScheme === "light" ? "rgb(237, 241, 238)" : "rgb(34, 48, 40)");
+      await expect(hint).toHaveCSS("background-color", colorScheme === "light" ? "rgb(236, 239, 237)" : "rgb(26, 34, 35)");
       await page.getByTestId("interview-side").screenshot({ path: testInfo.outputPath("placeholder.png") });
       await generate(page);
       const result = page.getByTestId("result-markdown");
       await expect(result).toHaveCSS("padding", width <= 480 ? "16px" : "20px");
-      await expect(result.locator("strong").first()).toHaveCSS("color", colorScheme === "light" ? "rgb(15, 118, 110)" : "rgb(94, 234, 212)");
+      await expect(result.locator("strong").first()).toHaveCSS("color", colorScheme === "light" ? "rgb(36, 71, 255)" : "rgb(140, 160, 255)");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(await result.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
       expect(await result.locator("pre").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
@@ -508,8 +508,8 @@ test("fits 320px, keeps 44px targets and honors dark mode", async ({ page }) => 
     const style = getComputedStyle(document.body);
     return { background: style.backgroundColor, color: style.color };
   });
-  expect(colors.background).toBe("rgb(17, 24, 20)");
-  expect(colors.color).toBe("rgb(237, 245, 239)");
+  expect(colors.background).toBe("rgb(14, 20, 22)");
+  expect(colors.color).toBe("rgb(232, 237, 234)");
 });
 
 test("requires login and shows no demo position", async ({ page }) => {

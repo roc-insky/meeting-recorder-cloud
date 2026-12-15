@@ -389,7 +389,8 @@ test("renders untrusted transcript and annotation text as inert text", async ({ 
 
   expect(await page.evaluate(() => window.__xss)).toBeUndefined();
   expect(await page.locator("img").count()).toBe(0);
-  expect(await page.locator("script").count()).toBe(1);
+  // 两段静态脚本：head 里的主题防闪脚本 + 页面 module；注入内容不得新增。
+  expect(await page.locator("script").count()).toBe(2);
 });
 
 test("history selection changes the viewed transcript but not the active recording", async ({ page }) => {
@@ -1091,8 +1092,8 @@ test("dark scheme and reduced motion are honoured", async ({ page }) => {
       transition: Number.parseFloat(button.transitionDuration),
     };
   });
-  expect(colors.background).toBe("rgb(17, 24, 20)");
-  expect(colors.text).toBe("rgb(237, 245, 239)");
+  expect(colors.background).toBe("rgb(14, 20, 22)");
+  expect(colors.text).toBe("rgb(232, 237, 234)");
   expect(colors.transition).toBeLessThan(0.05);
 
   await page.evaluate(() => {

@@ -637,8 +637,8 @@ test("dark scheme and reduced motion are honoured", async ({ page }) => {
       disclosureColor: disclosure.color,
     };
   });
-  expect(colors.background).toBe("rgb(17, 24, 20)");
-  expect(colors.text).toBe("rgb(237, 245, 239)");
+  expect(colors.background).toBe("rgb(14, 20, 22)");
+  expect(colors.text).toBe("rgb(232, 237, 234)");
   expect(colors.transition).toBeLessThan(0.05);
   expect(colors.disclosureColor).not.toBe(colors.background);
 });
