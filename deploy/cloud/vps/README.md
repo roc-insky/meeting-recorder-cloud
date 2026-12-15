@@ -27,6 +27,17 @@ cannot choose an identity.
   (replace `__AUTH_EMAIL__` / `__AUTH_SECRET__`, then symlink into sites-enabled)
 - htpasswd -> `/etc/nginx/meeting.htpasswd` (root 0640, group www-data)
 
+## VPS gotchas
+
+- nginx 1.18 has no `.mjs` MIME mapping; the vhost sets
+  `default_type application/javascript` for module scripts. Without it the
+  browser refuses the ES modules and the page stays blank.
+- Files under `web/cloud` must be readable by the nginx worker
+  (`chmod -R a+rX /opt/meeting-recorder/web/cloud`). Files unpacked from a
+  local tar can otherwise be mode 0600 and nginx returns 403.
+- This host already defines `$connection_upgrade` in
+  `conf.d/upgrade-map.conf`; do not add a second `map` block to the vhost.
+
 ## First install
 
 1. Create the role/database and apply migrations:
