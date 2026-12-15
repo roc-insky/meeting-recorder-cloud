@@ -407,6 +407,7 @@ function buildRecordingStrip(doc, state) {
 function fillRecordingStrip(strip, doc, state) {
   const recording = normalizeRecording(state.recording);
   const viewedId = state.meeting ? state.meeting.id : null;
+  strip.dataset.recording = recording.active ? "true" : "false";
 
   const stateEl = strip.querySelector('[data-testid="capture-state"]');
   if (stateEl) {
@@ -447,10 +448,20 @@ function fillRecordingStrip(strip, doc, state) {
 
   const savedEl = strip.querySelector('[data-testid="saved-position"]');
   if (savedEl) {
-    savedEl.textContent =
-      recording.contiguousMs !== null && recording.contiguousMs > 0
-        ? "已连续保存到 " + formatOffset(recording.contiguousMs)
-        : "等待首个分片确认";
+    const hasFirstChunk = recording.contiguousMs !== null && recording.contiguousMs > 0;
+    if (hasFirstChunk) {
+      savedEl.className = "metric";
+      savedEl.replaceChildren(
+        el(doc, "span", { className: "metric-label", text: "已连续保存到 " }),
+        el(doc, "span", {
+          className: "metric-value",
+          text: formatOffset(recording.contiguousMs),
+        }),
+      );
+    } else {
+      savedEl.className = "metric metric--waiting";
+      savedEl.textContent = "等待首个分片确认";
+    }
   }
 
   const pendingEl = strip.querySelector('[data-testid="pending-bytes"]');
@@ -510,12 +521,14 @@ function fillRecordingStrip(strip, doc, state) {
 
   const stopButton = strip.querySelector('[data-testid="stop-recording"]');
   if (recording.active && !stopButton) {
-    strip.append(
+    // 停止键属于 transport 首行：插在通栏状态行之前，重复事件不会二次插入。
+    strip.insertBefore(
       el(doc, "button", {
         className: "btn btn--danger strip-stop",
         text: "停止录音",
         attrs: { type: "button", "data-testid": "stop-recording" },
       }),
+      processingEl,
     );
   } else if (!recording.active && stopButton) {
     stopButton.remove();
@@ -1097,9 +1110,13 @@ export function renderWorkbench(root, state) {
     className: "workbench",
     attrs: { "data-testid": "workbench" },
   });
-  workbench.append(el(doc, "h1", { className: "visually-hidden", text: "当前会议工作台" }));
+  // transport 直接挂在 workbench 下、占满整行；rail 只保留录音面板与历史。
+  workbench.append(
+    el(doc, "h1", { className: "visually-hidden", text: "当前会议工作台" }),
+    buildRecordingStrip(doc, settings),
+  );
   // 录音控件与实时文本是页面长期持有的节点（录音中不能被重渲染销毁），
-  // 这里只负责把它们放进三栏：左栏录音状态与控件，中栏文字稿，右栏注释。
+  // 这里只负责把它们放进三栏：左栏录音控件与历史，中栏文字稿，右栏注释。
   const recorderPanel = settings.recorderPanel || null;
   const livePanel = settings.livePanel || null;
   const grid = el(doc, "div", { className: "workbench-grid" });
@@ -1107,7 +1124,6 @@ export function renderWorkbench(root, state) {
     className: "workbench-rail",
     attrs: { "data-testid": "workbench-rail" },
   });
-  rail.append(buildRecordingStrip(doc, settings));
   if (recorderPanel) rail.append(recorderPanel);
   const main = el(doc, "div", {
     className: "workbench-main",

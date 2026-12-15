@@ -331,11 +331,11 @@ test("fits a 320px viewport without horizontal overflow", async ({ page }, testI
   await page.screenshot({ path: testInfo.outputPath("workbench-320.png"), fullPage: true });
 });
 
-test("fits the 375, 768 and 1280 breakpoints", async ({ page }, testInfo) => {
+test("fits the 375, 390, 768, 1280 and 1440 breakpoints", async ({ page }, testInfo) => {
   await mockApi(page);
   await openWorkbench(page);
 
-  for (const width of [375, 768, 1280]) {
+  for (const width of [375, 390, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByTestId("transcript-segment")).toHaveCount(2);
     const metrics = await page.evaluate(() => {
@@ -1161,4 +1161,52 @@ test("empty account shows an empty state and never requests audio", async ({ pag
   await expect(page.getByTestId("empty-state")).toBeVisible();
   await expect(page.getByTestId("transcript-panel")).toHaveCount(0);
   expect(state.audioRequests).toBe(0);
+});
+
+test("transport spans the workbench outside the rail and reflects recording state once", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await mockApi(page);
+  await openWorkbench(page);
+
+  const geometry = await page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="recording-strip"]');
+    const workbench = document.querySelector('[data-testid="workbench"]');
+    const rail = document.querySelector('[data-testid="workbench-rail"]');
+    const box = strip.getBoundingClientRect();
+    return {
+      parentIsWorkbench: strip.parentElement === workbench,
+      inRail: rail.contains(strip),
+      stripWidth: box.width,
+      workbenchWidth: workbench.getBoundingClientRect().width,
+    };
+  });
+  expect(geometry.parentIsWorkbench).toBe(true);
+  expect(geometry.inRail).toBe(false);
+  expect(geometry.stripWidth).toBeGreaterThanOrEqual(geometry.workbenchWidth - 2);
+  await expect(page.getByTestId("recorder-title")).toHaveCSS("font-size", "16px");
+
+  const recordingEvent = () => {
+    window.dispatchEvent(new CustomEvent("workbench:recording", {
+      detail: {
+        captureRunning: true,
+        activeMeetingId: "m1",
+        capture: { state: "recording" },
+        upload: { state: "uploading", lastAck: { contiguousMs: 12000 } },
+        tracks: [{ id: "mic", source: "mic", readyState: "live" }],
+      },
+    }));
+  };
+  await page.evaluate(recordingEvent);
+  await page.evaluate(recordingEvent);
+  await expect(page.getByTestId("recording-strip")).toHaveAttribute("data-recording", "true");
+  await expect(page.getByTestId("stop-recording")).toHaveCount(1);
+  await expect(page.getByTestId("saved-position")).toHaveText("已连续保存到 00:12.000");
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("workbench:recording", {
+      detail: { captureRunning: false, capture: { state: "idle" }, tracks: [] },
+    }));
+  });
+  await expect(page.getByTestId("recording-strip")).toHaveAttribute("data-recording", "false");
+  await expect(page.getByTestId("stop-recording")).toHaveCount(0);
 });
