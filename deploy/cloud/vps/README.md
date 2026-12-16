@@ -96,7 +96,12 @@ CLOUD_LIVE_MODEL=small
 CLOUD_LIVE_PARTIAL_MODEL=base
 CLOUD_LIVE_CPU_THREADS=4
 CLOUD_MODEL_CACHE=/var/lib/meeting-recorder/models
+HF_HOME=/var/lib/meeting-recorder/models/hf
 ```
+
+The systemd unit uses `ProtectHome=true`, so Hugging Face cannot write to
+`/home/ubuntu/.cache`; `HF_HOME` must point inside the writable model cache
+(create it and `chown ubuntu:ubuntu`).
 
 The first start downloads the VAD files and both faster-whisper models into
 `CLOUD_MODEL_CACHE`; the directory must be writable by `ubuntu` and outbound
