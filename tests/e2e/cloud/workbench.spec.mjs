@@ -676,6 +676,25 @@ test("a finalized live line keeps its text inside the clickable button", async (
   expect(built.html).toContain('data-start-ms="6500"');
 });
 
+test("a finalized live line lays out time and text side by side, not as a one-column strip", async ({ page }) => {
+  await mockApi(page);
+  await openWorkbench(page);
+  const long = "在书里我也给出了找到自己的安全区的可行建议，怎么找到AI时代的经贷完怎么搞副业怎么";
+  const box = await page.evaluate(async (text) => {
+    const mod = await import("/web/cloud/recorder.mjs");
+    const card = document.querySelector('[data-testid="recorder-live-card"]');
+    const list = document.querySelector('[data-testid="recorder-live-list"]');
+    card.hidden = false;
+    list.replaceChildren(mod.buildLiveItem(document, text, 11000));
+    const button = list.querySelector("button");
+    const time = button.querySelector(".recorder-live-time").getBoundingClientRect();
+    const body = button.querySelector(".recorder-live-text").getBoundingClientRect();
+    return { button: button.getBoundingClientRect().width, time: time.width, body: body.width, bodyHeight: body.height };
+  }, long);
+  expect(box.body).toBeGreaterThan(box.time * 3);
+  expect(box.bodyHeight).toBeLessThan(120);
+});
+
 test("clicking a live transcript line fills the annotation offset without seeking audio", async ({ page }) => {
   await mockApi(page);
   await openWorkbench(page);

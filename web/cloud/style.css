@@ -3242,7 +3242,8 @@ textarea {
 
 .recorder-live-pending {
   margin: 0;
-  padding: 2px 0;
+  /* 与定稿行的内容列对齐：8px 内边距 + 48px 时间列 + 8px 间距 */
+  padding: 2px 8px 2px 64px;
   color: var(--muted);
   font-size: 13px;
   line-height: 20px;
@@ -3251,8 +3252,10 @@ textarea {
 
 .recorder-live-item {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
-  gap: 6px;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  width: 100%;
   min-height: 32px;
   padding: 6px 8px;
   border: 0;

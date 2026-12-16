@@ -38,9 +38,11 @@ function el(doc, tag, props = {}) {
 // 一条定稿：li 里放可点击的按钮（点击把时间写进右侧标注）。
 // 注意按钮必须真正 append 到 li 里；el() 只认 className/text/attrs，不处理 children。
 export function buildLiveItem(doc, text, startMs) {
+  // 按钮是两列网格（时间 | 文本）：文字必须拆成两个子元素，
+  // 否则整段文字成为唯一的网格项，被挤进 44px 的时间列里竖成一条细线。
+  // 两个子元素之间保留一个空格文本节点（网格不渲染它），textContent 仍是 "[00:06] 句子"。
   const button = el(doc, "button", {
     className: "recorder-live-item",
-    text: "[" + clock(startMs / 1000) + "] " + text,
     attrs: {
       type: "button",
       "data-testid": "recorder-live-item",
@@ -49,6 +51,11 @@ export function buildLiveItem(doc, text, startMs) {
       title: "点击把这句的会议时间填入右侧标注",
     },
   });
+  button.append(
+    el(doc, "span", { className: "recorder-live-time", text: "[" + clock(startMs / 1000) + "]" }),
+    doc.createTextNode(" "),
+    el(doc, "span", { className: "recorder-live-text", text }),
+  );
   const li = el(doc, "li");
   li.append(button);
   return li;
