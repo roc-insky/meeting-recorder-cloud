@@ -15,6 +15,7 @@ intelligibility is made here.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import subprocess
@@ -496,9 +497,12 @@ class AudioCase(CloudCase):
     def test_private_range(self) -> None:
         meeting_id, version = self.record_one_epoch(self.a)
 
-        # A sealed recording with no derived mix is not playable yet.
+        # A meeting that never recorded anything has nothing to play.
+        empty_meeting = self.create_meeting(self.a)
         self.expect(
-            self.a.get(f"/api/cloud/meetings/{meeting_id}/audio"), 404, "audio_not_ready"
+            self.a.get(f"/api/cloud/meetings/{empty_meeting}/audio"),
+            404,
+            "audio_not_ready",
         )
 
         audio_input, _ = self.prepare(self.a_user_id, meeting_id, version)
@@ -559,6 +563,58 @@ class AudioCase(CloudCase):
         self.expect(client.get(url))
         self.expect(client.get(url, headers={"Range": "bytes=10-19"}), 206)
         self.assertEqual(ranged.ranges, [(0, total), (10, 10)])
+
+    def test_sealed_meeting_is_playable_without_a_worker(self) -> None:
+        """Playback builds the mix itself; it must not depend on an ASR worker."""
+        meeting_id, version = self.record_one_epoch(self.a)
+        url = f"/api/cloud/meetings/{meeting_id}/audio"
+        self.assertEqual(self.query_count("derived_assets"), 0)
+
+        first = self.expect(self.a.get(url))
+        self.assertEqual(first.headers["content-type"], "audio/wav")
+        self.assertEqual(first.headers["cache-control"], "private, no-store")
+        with wave.open(io.BytesIO(first.content), "rb") as reader:
+            self.assertEqual(reader.getframerate(), WORK_RATE)
+            self.assertEqual(reader.getnframes(), 30 * WORK_RATE)
+        mix_id = self.query_value(
+            "SELECT id FROM derived_assets WHERE kind = 'mix' AND input_version = :v",
+            v=version,
+        )
+        self.assertIsNotNone(mix_id)
+        rows = self.query_count("derived_assets")
+
+        # The second request (and a Range request) reuses the stored asset.
+        again = self.expect(self.a.get(url, headers={"Range": "bytes=0-43"}), 206)
+        self.assertEqual(again.content, first.content[:44])
+        self.assertEqual(self.query_count("derived_assets"), rows)
+        self.assertEqual(
+            self.query_value("SELECT id FROM derived_assets WHERE kind = 'mix'"), mix_id
+        )
+
+    def test_on_demand_audio_is_owner_scoped_and_not_built_for_open_upload(self) -> None:
+        meeting_id, _version = self.record_one_epoch(self.a)
+        url = f"/api/cloud/meetings/{meeting_id}/audio"
+        self.expect(self.b.get(url), 404, "meeting_not_found")
+        self.expect(self.anon.get(url), 401, "authentication_required")
+        self.assertEqual(self.query_count("derived_assets"), 0)
+
+        open_meeting, _, _ = self.open_upload(self.a)
+        self.expect(
+            self.a.get(f"/api/cloud/meetings/{open_meeting}/audio"),
+            409,
+            "recording_in_progress",
+        )
+        self.assertEqual(self.query_count("derived_assets"), 0)
+
+    def test_on_demand_audio_failure_leaves_no_rows_or_scratch(self) -> None:
+        meeting_id, _version = self.record_one_epoch(self.a)
+        url = f"/api/cloud/meetings/{meeting_id}/audio"
+        with mock.patch("cloud.audio.decode_segment", side_effect=CloudError("audio_decode_failed")):
+            refused = self.a.get(url)
+        self.assertGreaterEqual(refused.status_code, 400, refused.text)
+        self.assertEqual(self.query_count("derived_assets"), 0)
+        # A later request can still succeed once the cause is gone.
+        self.expect(self.a.get(url))
 
     def test_decoder_rejects_path_and_resource_bombs(self) -> None:
         workspace = Path(tempfile.mkdtemp(prefix="decode-", dir=self.tmp))

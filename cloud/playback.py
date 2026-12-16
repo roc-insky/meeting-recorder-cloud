@@ -13,12 +13,17 @@ client is responsible for not autoplaying it (documented in the UI, not here).
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
+import threading
+from pathlib import Path as FsPath
 from typing import Annotated, Iterator
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
+from cloud.audio import prepare_audio
 from cloud.auth import require_user
 from cloud.contracts import AuthContext, ConflictError, NotFoundError
 from cloud.schema import DerivedAsset, Meeting, UploadSession
@@ -27,6 +32,11 @@ router = APIRouter(prefix="/api/cloud", tags=["playback"])
 
 _RANGE_PATTERN = re.compile(r"^bytes=(\d*)-(\d*)$")
 _NO_STORE = "private, no-store"
+
+#: One decode per meeting at a time: a browser asks for the audio several times
+#: while it probes metadata, and each probe must not start its own decode.
+_BUILD_GUARD = threading.Lock()
+_BUILD_LOCKS: dict[tuple[str, str], tuple[threading.Lock, int]] = {}
 
 
 def _parse_range(header: str | None, total: int) -> tuple[int, int] | None:
@@ -75,10 +85,76 @@ def _body(ctx: AuthContext, object_key: str, start: int, length: int) -> Iterato
     yield from objects.iter_range(object_key, start, length)
 
 
+def _latest_mix(ctx: AuthContext, meeting_id: str) -> DerivedAsset | None:
+    return ctx.require_db().scalar(
+        select(DerivedAsset)
+        .where(
+            DerivedAsset.owner_user_id == ctx.user_id,
+            DerivedAsset.meeting_id == meeting_id,
+            DerivedAsset.kind == "mix",
+        )
+        .order_by(DerivedAsset.input_version.desc(), DerivedAsset.created_at.desc())
+        .limit(1)
+    )
+
+
+def _build_mix(ctx: AuthContext, meeting_id: str) -> DerivedAsset | None:
+    """Decode the newest sealed recording into the playable mix, once.
+
+    Playback must not depend on the transcription worker: the worker is the
+    only other place that builds this asset, and a deployment without an ASR
+    engine never runs it. The build is the same ``prepare_audio`` the worker
+    uses, so the stored rows are reused by a later transcription.
+    """
+    db = ctx.require_db()
+    version = db.scalar(
+        select(UploadSession.input_version)
+        .where(
+            UploadSession.owner_user_id == ctx.user_id,
+            UploadSession.meeting_id == meeting_id,
+            UploadSession.status == "sealed",
+            UploadSession.input_version.is_not(None),
+        )
+        .order_by(UploadSession.created_at.desc(), UploadSession.id.desc())
+        .limit(1)
+    )
+    if version is None:
+        return None
+    key = (ctx.user_id, meeting_id)
+    with _BUILD_GUARD:
+        lock, users = _BUILD_LOCKS.get(key, (threading.Lock(), 0))
+        _BUILD_LOCKS[key] = (lock, users + 1)
+    try:
+        with lock:
+            # A request that waited here finds the finished asset and stops.
+            ready = _latest_mix(ctx, meeting_id)
+            if ready is not None:
+                return ready
+            root = ctx.settings.ephemeral_root
+            if root:
+                FsPath(root).mkdir(parents=True, exist_ok=True)
+            workspace = FsPath(tempfile.mkdtemp(prefix="playback-", dir=root or None))
+            try:
+                prepare_audio(ctx, meeting_id, int(version), workspace)
+            finally:
+                shutil.rmtree(workspace, ignore_errors=True)
+            return _latest_mix(ctx, meeting_id)
+    finally:
+        with _BUILD_GUARD:
+            lock, users = _BUILD_LOCKS[key]
+            if users <= 1:
+                del _BUILD_LOCKS[key]
+            else:
+                _BUILD_LOCKS[key] = (lock, users - 1)
+
+
 def stream_audio(
     ctx: AuthContext, meeting_id: str, range_header: str | None
 ) -> Response:
-    """Serve the latest derived mix for a sealed meeting to its owner."""
+    """Serve the latest derived mix for a sealed meeting to its owner.
+
+    A sealed meeting that has no mix yet is decoded on first play.
+    """
     db = ctx.require_db()
     meeting = db.get(Meeting, (ctx.user_id, meeting_id))
     if meeting is None or meeting.deleted_at is not None:
@@ -94,16 +170,9 @@ def stream_audio(
     )
     if recording is not None:
         raise ConflictError("recording_in_progress")
-    asset = db.scalar(
-        select(DerivedAsset)
-        .where(
-            DerivedAsset.owner_user_id == ctx.user_id,
-            DerivedAsset.meeting_id == meeting_id,
-            DerivedAsset.kind == "mix",
-        )
-        .order_by(DerivedAsset.input_version.desc(), DerivedAsset.created_at.desc())
-        .limit(1)
-    )
+    asset = _latest_mix(ctx, meeting_id)
+    if asset is None:
+        asset = _build_mix(ctx, meeting_id)
     if asset is None:
         raise NotFoundError("audio_not_ready")
     total = asset.bytes
