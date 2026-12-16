@@ -553,6 +553,14 @@ function errorText(error) {
   return "加载失败" + code + "，请稍后重试。";
 }
 
+function buildAuthLoading(doc) {
+  return el(doc, "section", {
+    className: "status-panel",
+    attrs: { "data-testid": "auth-pending", role: "status", "aria-live": "polite" },
+    children: [el(doc, "p", { text: "正在验证登录状态…" })],
+  });
+}
+
 function buildStatusPanel(doc, state) {
   if (state.loading) {
     return el(doc, "section", {
@@ -1102,6 +1110,10 @@ export function renderWorkbench(root, state) {
   const settings = state || {};
   const doc = root.ownerDocument || globalThis.document;
   root.replaceChildren();
+  if (settings.authPending) {
+    root.append(buildAuthLoading(doc));
+    return;
+  }
   if (settings.loginRequired) {
     root.append(buildLoginGate(doc, settings));
     return;
@@ -1171,6 +1183,7 @@ export function mountWorkbench(root, options) {
 
   const state = {
     loading: true,
+    authPending: true,
     error: null,
     loginRequired: false,
     loginUrl: LOGIN_PATH,
@@ -1287,7 +1300,7 @@ export function mountWorkbench(root, options) {
     accountEl.replaceChildren();
     const userId = state.session ? state.session.user_id : null;
     if (typeof userId === "string" && userId) {
-      renderMemberAccount(accountEl, userId, buildLogoutButton());
+      renderMemberAccount(accountEl, userId, buildLogoutButton(), state.session);
     } else if (state.loginRequired) {
       accountEl.append(
         el(doc, "a", {
@@ -1325,6 +1338,7 @@ export function mountWorkbench(root, options) {
     const recording = normalizeRecording(state.recording);
     return JSON.stringify([
       state.loading,
+      Boolean(state.authPending),
       Boolean(state.loginRequired),
       state.error ? String(state.error.status) + ":" + String(state.error.code) : null,
       state.session ? state.session.user_id : null,
@@ -1782,6 +1796,7 @@ export function mountWorkbench(root, options) {
       state.annotations = [];
       state.audioUrl = null;
     }
+    if (!state.session) state.authPending = true;
     state.loading = true;
     state.error = null;
     render();
@@ -1789,6 +1804,7 @@ export function mountWorkbench(root, options) {
       const session = await client.request(SESSION_PATH, { signal: controller.signal });
       if (generation !== loadGeneration) return;
       state.session = session && typeof session === "object" ? session : null;
+      state.authPending = false;
       state.loginRequired = false;
       state.loginUrl = client.loginUrl ? client.loginUrl() : LOGIN_PATH;
 
@@ -1811,6 +1827,7 @@ export function mountWorkbench(root, options) {
         state.transcripts = [];
         state.annotations = [];
         state.audioUrl = null;
+        state.authPending = false;
         state.loading = false;
         lastRenderKey = null;
         render();
@@ -1867,6 +1884,7 @@ export function mountWorkbench(root, options) {
       if (generation !== loadGeneration) return;
       if (problem && problem.name === "AbortError") return;
       if (problem && problem.status === 401) {
+        state.authPending = false;
         state.loginRequired = true;
         state.loginUrl = client.loginUrl ? client.loginUrl() : LOGIN_PATH;
         state.session = null;
@@ -1884,6 +1902,7 @@ export function mountWorkbench(root, options) {
         render();
         return;
       }
+      state.authPending = false;
       state.loading = false;
       state.error = problem || new Error("load_failed");
       lastRenderKey = null;

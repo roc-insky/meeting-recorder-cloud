@@ -215,7 +215,7 @@ export function mountVoiceprints(root, options = {}) {
     account.replaceChildren();
     if (state.session && state.session.user_id) {
       renderMemberAccount(account, state.session.user_id,
-        createAccountLogoutButton(doc, client, () => win.location.reload()));
+        createAccountLogoutButton(doc, client, () => win.location.reload()), state.session);
       return;
     }
     if (state.loginRequired) {
@@ -505,7 +505,7 @@ export function mountVoiceprints(root, options = {}) {
 
   function render() {
     renderAccount();
-    setGuestMode(doc, state.loginRequired);
+    setGuestMode(doc, !(state.session && state.session.user_id));
     root.replaceChildren();
     if (state.loginRequired) {
       root.append(renderLoginGate(doc, { next: currentPath(doc) }));

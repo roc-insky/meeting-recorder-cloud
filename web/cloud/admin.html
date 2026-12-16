@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN" data-auth="guest">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#F2F4F3" />
+    <script>
+      (() => {
+        const t = (() => { try { return localStorage.getItem("meeting-recorder.theme"); } catch { return null; } })();
+        document.documentElement.dataset.theme = t === "light" || t === "dark" ? t : "system";
+      })();
+    </script>
+    <title>账号管理</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body class="auth-guest">
+    <a class="skip-link" href="#admin-root">跳到主要内容</a>
+    <header class="app-header">
+      <p class="brand">云端会议记录</p>
+      <nav class="app-nav" aria-label="主导航">
+        <a href="./index.html">当前会议</a>
+        <a href="./voiceprints.html">声纹登记</a>
+        <a href="./interview.html">职位与面试</a>
+      </nav>
+      <div id="account" class="account" aria-live="polite"></div>
+      <select id="theme-select" class="theme-select" data-testid="theme-select" aria-label="界面主题">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+    </header>
+
+    <main id="admin-root" class="admin-root" tabindex="-1"></main>
+
+    <dialog
+      id="reset-dialog"
+      class="dialog admin-dialog"
+      data-testid="admin-reset-dialog"
+      aria-labelledby="reset-title"
+    >
+      <form id="reset-form" class="admin-reset-form" novalidate>
+        <h2 id="reset-title">重置密码</h2>
+        <p class="admin-dialog-lede">
+          为 <strong data-testid="reset-account"></strong> 设置新密码。保存后该账号在所有设备上的登录都会失效。
+        </p>
+        <div class="field">
+          <label for="reset-password">新密码</label>
+          <input
+            id="reset-password"
+            name="password"
+            type="text"
+            minlength="10"
+            maxlength="256"
+            autocomplete="new-password"
+            spellcheck="false"
+            data-testid="reset-password"
+          />
+        </div>
+        <p class="field-hint">至少 10 个字符。生成后可复制，关闭后无法再次查看。</p>
+        <p class="form-error" data-testid="reset-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="btn" type="button" data-testid="reset-cancel">取消</button>
+          <button class="btn" type="button" data-testid="reset-generate">生成密码</button>
+          <button class="btn btn--primary" type="submit" data-testid="reset-submit">保存新密码</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module">
+      import { mountAdmin } from "./admin.mjs";
+      import { initTheme } from "./theme.mjs";
+
+      initTheme();
+      mountAdmin(document.getElementById("admin-root"));
+    </script>
+  </body>
+</html>

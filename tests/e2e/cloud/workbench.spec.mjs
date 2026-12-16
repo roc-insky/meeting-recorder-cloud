@@ -95,7 +95,10 @@ async function mockApi(page, options = {}) {
   };
   const state = {
     sessionStatus: options.sessionStatus ?? 200,
+    sessionDelayMs: options.sessionDelayMs ?? 0,
     authMethod: options.authMethod ?? { provider: "fake_test", email_required: true },
+    passwordStatus: options.passwordStatus ?? 401,
+    passwordRequests: [],
     meetingsStatus: options.meetingsStatus ?? 200,
     meetings: meetings.map((meeting) => ({ ...meeting })),
     transcripts,
@@ -127,8 +130,33 @@ async function mockApi(page, options = {}) {
       return;
     }
 
+    if (path === "/api/cloud/auth/password" && method === "POST") {
+      state.passwordRequests.push(JSON.parse(request.postData() ?? "{}"));
+      if (state.passwordStatus === 200) {
+        await json(route, {
+          user_id: "user-1234567890",
+          csrf_token: CSRF_TOKEN,
+          expires_at: "2030-01-01T00:00:00Z",
+          username: "alice",
+          display_name: "Alice",
+          role: "member",
+          next: "/web/cloud/index.html",
+        });
+        return;
+      }
+      await json(
+        route,
+        { code: state.passwordStatus === 429 ? "rate_limited" : "login_failed" },
+        state.passwordStatus,
+      );
+      return;
+    }
+
     if (path === "/api/cloud/auth/session") {
       state.sessionRequests += 1;
+      if (state.sessionDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, state.sessionDelayMs));
+      }
       if (state.sessionStatus !== 200) {
         await json(route, { code: "session_expired" }, state.sessionStatus);
         return;
@@ -1173,6 +1201,44 @@ test("proxy deployment hides the email field on the login gate", async ({ page }
     "href",
     ORIGIN + "/api/cloud/auth/login",
   );
+});
+
+test("member navigation stays hidden until the session is confirmed", async ({ page }) => {
+  const state = await mockApi(page, { sessionDelayMs: 800 });
+  await page.goto(WORKBENCH, { waitUntil: "domcontentloaded" });
+
+  await expect(page.locator("html")).toHaveAttribute("data-auth", "guest");
+  await expect(page.locator("body")).toHaveClass(/auth-guest/);
+  await expect(page.locator(".app-nav")).toBeHidden();
+  await expect(page.locator("#account")).toBeHidden();
+  expect(state.sessionRequests).toBe(1);
+
+  await expect(page.locator(".app-nav")).toBeVisible();
+  await expect(page.locator("body")).not.toHaveClass(/auth-guest/);
+});
+
+test("password deployment renders an in-page credential form", async ({ page }) => {
+  const state = await mockApi(page, {
+    sessionStatus: 401,
+    authMethod: { provider: "password", email_required: false, password_required: true },
+    passwordStatus: 401,
+  });
+  await page.goto(WORKBENCH);
+
+  await expect(page.getByTestId("login-gate")).toBeVisible();
+  await expect(page.getByTestId("login-username")).toBeVisible();
+  await expect(page.getByTestId("login-password")).toHaveAttribute("type", "password");
+  await expect(page.getByTestId("login-email")).toHaveCount(0);
+  await expect(page.getByTestId("login-link")).toHaveCount(0);
+
+  await page.getByTestId("login-username").fill("alice");
+  await page.getByTestId("login-password").fill("wrong-password");
+  await page.getByTestId("login-submit").click();
+
+  await expect(page.getByTestId("login-error")).toHaveText("用户名或密码不正确。");
+  expect(state.passwordRequests).toEqual([
+    { username: "alice", password: "wrong-password", next: "/web/cloud/index.html?meeting=m1" },
+  ]);
 });
 
 test("list failure shows a retry affordance and recovers", async ({ page }) => {

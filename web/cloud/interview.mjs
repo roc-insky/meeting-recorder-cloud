@@ -92,7 +92,7 @@ export function mountInterview(root, options = {}) {
     account.replaceChildren();
     if (state.session && state.session.user_id) {
       renderMemberAccount(account, state.session.user_id,
-        createAccountLogoutButton(doc, client, () => win.location.reload()));
+        createAccountLogoutButton(doc, client, () => win.location.reload()), state.session);
       return;
     }
     if (state.loginRequired) {
