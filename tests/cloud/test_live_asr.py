@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 
-from cloud.live_asr import FasterWhisperTranscriber, build_router
+from cloud.live_asr import FasterWhisperTranscriber, LiveService, build_router
 
 
 class FasterWhisperTranscriberCase(unittest.TestCase):
@@ -54,17 +54,50 @@ class FasterWhisperTranscriberCase(unittest.TestCase):
         self.assertTrue(created["transcribe"]["without_timestamps"])
         self.assertEqual(
             result,
-            {
-                "segments": [
-                    {
-                        "start": 0.25,
-                        "end": 1.5,
-                        "text": "繁體字(zh-cn)",
-                        "no_speech_prob": 0.0,
-                    }
-                ]
-            },
+            [
+                {
+                    "start": 0.25,
+                    "end": 1.5,
+                    "text": "繁體字(zh-cn)",
+                    "no_speech_prob": 0.0,
+                }
+            ],
         )
+
+    def test_model_override_is_used_for_drafts(self) -> None:
+        created: dict[str, object] = {}
+
+        class FakeModel:
+            def __init__(self, model_name, **kwargs):
+                created["model_name"] = model_name
+
+        fake_whisper = types.SimpleNamespace(WhisperModel=FakeModel)
+        settings = types.SimpleNamespace(
+            live_model="small",
+            live_cpu_threads=2,
+            model_cache_dir="/tmp/models",
+        )
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake_whisper}):
+            FasterWhisperTranscriber(settings, "base").load()
+
+        self.assertEqual(created["model_name"], "base")
+
+
+class LiveServiceCase(unittest.TestCase):
+    def test_distinct_partial_model_builds_a_second_engine(self) -> None:
+        settings = types.SimpleNamespace(live_model="small", live_partial_model="base")
+        with mock.patch("cloud.live_asr.FasterWhisperTranscriber") as engine:
+            LiveService(settings)
+        self.assertEqual(engine.call_count, 2)
+        self.assertEqual(engine.call_args_list[0].args, (settings,))
+        self.assertEqual(engine.call_args_list[1].args, (settings, "base"))
+
+    def test_empty_partial_model_reuses_the_final_engine(self) -> None:
+        settings = types.SimpleNamespace(live_model="small", live_partial_model="")
+        with mock.patch("cloud.live_asr.FasterWhisperTranscriber") as engine:
+            service = LiveService(settings)
+        self.assertEqual(engine.call_count, 1)
+        self.assertIs(service._partial_engine, service._engine)
 
 
 class LiveRouterCase(unittest.TestCase):

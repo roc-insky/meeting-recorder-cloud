@@ -79,8 +79,12 @@ class Settings(BaseModel):
     #: Off by default so a deployment without the optional wheels and model
     #: files still starts and simply does not advertise the feature.
     live_transcription: bool = False
-    #: faster-whisper model name or a local model directory.
+    #: faster-whisper model name or a local model directory for finalized
+    #: utterances. Quality matters more than latency here.
     live_model: str = "small"
+    #: Smaller/faster model for in-progress drafts. Empty means use live_model.
+    #: Drafts are replaced by the finalized small-model text.
+    live_partial_model: str = "base"
     #: CPU threads used by CTranslate2; leaves headroom for the API process.
     live_cpu_threads: int = Field(default=2, ge=1, le=32)
     #: Proxy hops whose X-Forwarded-For/Proto headers uvicorn may trust.
@@ -364,6 +368,7 @@ class Settings(BaseModel):
                 env.get("CLOUD_LIVE_TRANSCRIPTION"), default=False
             ),
             live_model=env.get("CLOUD_LIVE_MODEL", "small"),
+            live_partial_model=env.get("CLOUD_LIVE_PARTIAL_MODEL", "base"),
             live_cpu_threads=int(env.get("CLOUD_LIVE_CPU_THREADS", "2")),
             forwarded_allow_ips=env.get(
                 "CLOUD_FORWARDED_ALLOW_IPS", "127.0.0.1"

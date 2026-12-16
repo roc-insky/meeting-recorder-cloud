@@ -55,8 +55,9 @@ def missing_dependencies() -> list[str]:
 class FasterWhisperTranscriber:
     """Lazy faster-whisper engine with one serialized CPU inference at a time."""
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: Any, model_name: str | None = None) -> None:
         self._settings = settings
+        self._model_name = model_name or settings.live_model
         self._model: Any = None
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
@@ -68,7 +69,7 @@ class FasterWhisperTranscriber:
             from faster_whisper import WhisperModel
 
             self._model = WhisperModel(
-                self._settings.live_model,
+                self._model_name,
                 device="cpu",
                 compute_type="int8",
                 cpu_threads=self._settings.live_cpu_threads,
@@ -77,8 +78,13 @@ class FasterWhisperTranscriber:
             )
             return self._model
 
-    def transcribe(self, audio: Any) -> dict[str, list[dict[str, Any]]]:
-        """Return a transcribe.transcribe_samples-shaped dict for one utterance."""
+    def transcribe(self, audio: Any) -> list[dict[str, Any]]:
+        """Return a transcribe.transcribe_samples-shaped segment list.
+
+        live.LiveTranscriber feeds the return value straight into
+        transcribe.filter_segments, which expects the list, not the outer
+        {"segments": ...} dict that faster-whisper's helper uses.
+        """
 
         import zhconv
 
@@ -111,7 +117,7 @@ class FasterWhisperTranscriber:
                         "no_speech_prob": 0.0,
                     }
                 )
-        return {"segments": out}
+        return out
 
 
 class _Collector:
@@ -147,7 +153,13 @@ class _Collector:
 class _LiveSession:
     """One browser recording's VAD, segment transcription and draft threads."""
 
-    def __init__(self, owner: str, vad_factory: Any, transcribe_fn: Any) -> None:
+    def __init__(
+        self,
+        owner: str,
+        vad_factory: Any,
+        transcribe_fn: Any,
+        partial_transcribe_fn: Any | None = None,
+    ) -> None:
         import live
 
         self.owner = owner
@@ -161,7 +173,7 @@ class _LiveSession:
             transcribe_fn, self.collector, stderr=stderr
         )
         self.partial = live.PartialTranscriber(
-            transcribe_fn,
+            partial_transcribe_fn or transcribe_fn,
             self.collector,
             self.segmenter,
             stderr=stderr,
@@ -184,6 +196,14 @@ class LiveService:
         self._sessions: dict[str, _LiveSession] = {}
         self._sessions_lock = threading.Lock()
         self._engine = FasterWhisperTranscriber(settings)
+        partial_model = (
+            getattr(settings, "live_partial_model", "") or settings.live_model
+        )
+        self._partial_engine = (
+            self._engine
+            if partial_model == settings.live_model
+            else FasterWhisperTranscriber(settings, partial_model)
+        )
         self._router: APIRouter | None = None
 
     # -- lifecycle -------------------------------------------------------
@@ -202,6 +222,8 @@ class LiveService:
             try:
                 self._ensure_vad_factory()
                 self._engine.load()
+                if self._partial_engine is not self._engine:
+                    self._partial_engine.load()
             except Exception:  # noqa: BLE001 - feature must not break the API
                 _LOG.exception("live transcription warm-up failed")
                 self._state = "failed"
@@ -242,7 +264,10 @@ class LiveService:
                 raise HTTPException(status_code=409, detail="live_session_limit")
         try:
             item = _LiveSession(
-                owner, self._ensure_vad_factory(), self._engine.transcribe
+                owner,
+                self._ensure_vad_factory(),
+                self._engine.transcribe,
+                self._partial_engine.transcribe,
             )
         except Exception:  # noqa: BLE001 - VAD/model missing: only this feature
             _LOG.exception("live transcription session could not start")

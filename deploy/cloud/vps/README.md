@@ -93,18 +93,26 @@ Then set these in `cloud.env` and restart the service:
 ```sh
 CLOUD_LIVE_TRANSCRIPTION=1
 CLOUD_LIVE_MODEL=small
-CLOUD_LIVE_CPU_THREADS=2
+CLOUD_LIVE_PARTIAL_MODEL=base
+CLOUD_LIVE_CPU_THREADS=4
 CLOUD_MODEL_CACHE=/var/lib/meeting-recorder/models
 ```
 
-The first start downloads the VAD file and the faster-whisper model into
+The first start downloads the VAD files and both faster-whisper models into
 `CLOUD_MODEL_CACHE`; the directory must be writable by `ubuntu` and outbound
 HTTPS to GitHub and Hugging Face must work. If a wheel or model is missing, the
 API still starts and `/api/cloud/capabilities` reports
 `live_transcription: false` (or `live_state: failed` after a failed warm-up),
 so the page keeps recording and saving normally. Test the first warm-up on the
-VPS and watch `journalctl -u meeting-cloud`; `small` is the low-latency default,
-and `medium`/`large-v3` need more RAM and CPU.
+VPS and watch `journalctl -u meeting-cloud`.
+
+`small` finalizes each utterance and `base` produces the in-progress draft:
+on a 4-core CPU a 3-5 s Chinese utterance takes roughly 5-9 s with `small` but
+about 2 s with `base`, so `small` alone cannot keep up with live speech. Each
+draft is replaced by the finalized `small` text. Set
+`CLOUD_LIVE_PARTIAL_MODEL=` (empty) to use `CLOUD_LIVE_MODEL` for drafts too.
+`medium`/`large-v3` need more RAM and CPU and are not practical for live drafts
+on this class of VPS.
 
 The health endpoint keeps `model: false` because the background worker remains
 disabled; live transcription is independent of it.
