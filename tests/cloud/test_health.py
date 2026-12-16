@@ -330,6 +330,7 @@ class HealthCase(CloudCase):
         paths = _route_paths(self.app)
         for path in (
             "/api/cloud/health",
+            "/api/cloud/capabilities",
             "/api/cloud/auth/login",
             "/api/cloud/auth/session",
             "/api/cloud/meetings",

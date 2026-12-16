@@ -97,6 +97,8 @@ async function mockApi(page, options = {}) {
     sessionStatus: options.sessionStatus ?? 200,
     sessionDelayMs: options.sessionDelayMs ?? 0,
     authMethod: options.authMethod ?? { provider: "fake_test", email_required: true },
+    capabilities: options.capabilities ?? { live_transcription: false },
+    liveRequests: 0,
     passwordStatus: options.passwordStatus ?? 401,
     passwordRequests: [],
     meetingsStatus: options.meetingsStatus ?? 200,
@@ -119,6 +121,13 @@ async function mockApi(page, options = {}) {
   const json = (route, body, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
+  // The live endpoint lives outside /api/cloud. Count every attempt so a
+  // regression that re-enables the development-only call fails loudly.
+  await page.route(/\/api\/dev-live(?:\/.*)?$/, async (route) => {
+    state.liveRequests += 1;
+    await route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"not_found"}' });
+  });
+
   await page.route("**/api/cloud/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -127,6 +136,11 @@ async function mockApi(page, options = {}) {
 
     if (path === "/api/cloud/auth/method") {
       await json(route, state.authMethod);
+      return;
+    }
+
+    if (path === "/api/cloud/capabilities") {
+      await json(route, state.capabilities);
       return;
     }
 
@@ -608,6 +622,28 @@ test("the delete action is disabled for the meeting that is recording", async ({
   await expect(row.getByTestId("history-delete")).toBeDisabled();
   await expect(row.getByTestId("history-delete")).toHaveAttribute("title", "录音进行中，不能删除");
   await expect(page.getByTestId("history-row").nth(1).getByTestId("history-delete")).toBeEnabled();
+});
+
+test("live transcription stays out of sight when the deployment cannot serve it", async ({ page }) => {
+  const state = await mockApi(page);
+  await openWorkbench(page);
+
+  await expect(page.getByTestId("recorder-live")).toBeHidden();
+  await expect(page.getByTestId("recorder-live-unavailable")).toBeVisible();
+  await expect(page.getByTestId("recorder-live-unavailable")).toHaveText(
+    "当前部署未启用实时转写，录音仍会完整保存。",
+  );
+  expect(state.liveRequests).toBe(0);
+});
+
+test("live transcription appears only when the deployment advertises it", async ({ page }) => {
+  const state = await mockApi(page, { capabilities: { live_transcription: true } });
+  await openWorkbench(page);
+
+  await expect(page.getByTestId("recorder-live")).toBeVisible();
+  await expect(page.getByTestId("recorder-live")).toBeEnabled();
+  await expect(page.getByTestId("recorder-live-unavailable")).toBeHidden();
+  expect(state.liveRequests).toBe(0);
 });
 
 test("a finalized live line keeps its text inside the clickable button", async ({ page }) => {

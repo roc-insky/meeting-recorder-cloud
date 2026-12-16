@@ -16,6 +16,7 @@ const LIVE_RATE = 16000;
 // 每 400ms 交一次音频：句末定稿后最多再等一拍就能拿到文字，比 1s 更跟手。
 const LIVE_FLUSH_MS = 400;
 const LIVE_PATH = "/api/dev-live";
+const CAPABILITIES_PATH = "/api/cloud/capabilities";
 
 const ERROR_TEXT = Object.freeze({
   NotAllowedError: "浏览器没有授予麦克风权限。请在地址栏的站点设置里允许麦克风后重试。",
@@ -137,10 +138,21 @@ export function mountRecorder(root, options = {}) {
     attrs: { type: "button", "data-testid": "recorder-toggle" },
   });
   const liveLabel = el(doc, "label", { className: "recorder-live" });
-  const liveBox = el(doc, "input", { attrs: { type: "checkbox", "data-testid": "recorder-live" } });
+  // The control stays out of sight until the deployment says it can serve
+  // live transcription; a disabled checkbox that looks available is worse
+  // than no checkbox at all.
+  liveLabel.hidden = true;
+  const liveBox = el(doc, "input", {
+    attrs: { type: "checkbox", "data-testid": "recorder-live", disabled: "" },
+  });
   liveLabel.append(liveBox, el(doc, "span", { text: "实时转写" }));
   const controls = el(doc, "div", { className: "recorder-controls" });
   controls.append(titleInput, liveLabel, toggle);
+  const liveHint = el(doc, "p", {
+    className: "recorder-note recorder-live-unavailable",
+    attrs: { "data-testid": "recorder-live-unavailable" },
+  });
+  liveHint.hidden = true;
   const status = el(doc, "p", {
     className: "recorder-status",
     text: "点击“开始录音”后，浏览器会请求麦克风授权。",
@@ -153,7 +165,7 @@ export function mountRecorder(root, options = {}) {
     className: "recorder-panel",
     attrs: { "aria-labelledby": "recorder-heading", "data-testid": "recorder-panel" },
   });
-  section.append(heading, controls, status);
+  section.append(heading, controls, liveHint, status);
   const liveCard = el(doc, "section", {
     className: "recorder-live-card",
     attrs: { "data-testid": "recorder-live-card", "aria-labelledby": "recorder-live-heading" },
@@ -173,6 +185,7 @@ export function mountRecorder(root, options = {}) {
   // -- runtime state --------------------------------------------------------
   let current = null; // 进行中的录音上下文
   let busy = false;
+  let liveSupported = false;
   const sleep = (ms) => new Promise((resolve) => win.setTimeout(resolve, ms));
 
   function setStatus(text, tone = "") {
@@ -184,7 +197,7 @@ export function mountRecorder(root, options = {}) {
     toggle.textContent = running ? "结束录音" : "开始录音";
     toggle.classList.toggle("is-recording", running);
     titleInput.disabled = running;
-    liveBox.disabled = running;
+    liveBox.disabled = running || !liveSupported;
   }
 
   // 边说边出的临时文本：始终只保留一条，随识别结果原地更新；整句定稿时自动消失。
@@ -501,7 +514,7 @@ export function mountRecorder(root, options = {}) {
             if (error && error.status === 401) void expireSession();
           });
       }, HEARTBEAT_MS);
-      if (liveBox.checked) {
+      if (liveBox.checked && liveSupported) {
         try {
           ctx.live = await startLive(stream);
         } catch (error) {
@@ -650,6 +663,29 @@ export function mountRecorder(root, options = {}) {
     event.returnValue = "";
     return "";
   });
+
+  async function loadCapabilities() {
+    try {
+      const capabilities = await client.request(CAPABILITIES_PATH);
+      liveSupported = Boolean(
+        capabilities && capabilities.live_transcription === true,
+      );
+    } catch {
+      liveSupported = false;
+    }
+    liveBox.disabled = Boolean(current) || !liveSupported;
+    liveLabel.hidden = !liveSupported;
+    if (liveSupported) {
+      liveHint.textContent = "";
+      liveHint.hidden = true;
+    } else {
+      liveBox.checked = false;
+      liveHint.textContent = "当前部署未启用实时转写，录音仍会完整保存。";
+      liveHint.hidden = false;
+    }
+  }
+
+  void loadCapabilities();
 
   return { panel: section, liveCard, isRecording: () => Boolean(current) };
 }

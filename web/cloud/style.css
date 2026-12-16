@@ -3147,6 +3147,11 @@ textarea {
   line-height: 22px;
 }
 
+.recorder-live[hidden],
+.recorder-live-unavailable[hidden] {
+  display: none;
+}
+
 .recorder-live {
   display: inline-flex;
   align-items: center;

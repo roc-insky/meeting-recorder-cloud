@@ -22,6 +22,7 @@ from cloud import (
     ai,
     annotations,
     auth,
+    capabilities,
     events,
     health,
     leases,
@@ -249,6 +250,12 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
     app.state.identity_provider = identity_provider
     app.state.object_store = object_store
     app.state.audit_store = audit_store
+    # Optional deployment features are explicit state, never inferred from a
+    # route that happened to be mounted. cloud_dev.py turns this on after it
+    # includes the development-only live transcription router.
+    app.state.live_transcription = bool(
+        deps.get("live_transcription", False)
+    )
     auth.ensure_seeded_admin(settings, session_factory, clock)
     privacy.configure_runtime(session_factory, settings, object_store, audit_store)
     # Injected AI/OCR engines. None means the endpoint answers 503
@@ -364,6 +371,7 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
     app.add_middleware(RequestIdMiddleware)
 
     app.include_router(health.router)
+    app.include_router(capabilities.router)
     app.include_router(auth.router)
     app.include_router(admin.router)
     app.include_router(meetings.router)
