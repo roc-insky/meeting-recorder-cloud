@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from cloud import (
+    admin,
     ai,
     annotations,
     auth,
@@ -248,6 +249,7 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
     app.state.identity_provider = identity_provider
     app.state.object_store = object_store
     app.state.audit_store = audit_store
+    auth.ensure_seeded_admin(settings, session_factory, clock)
     privacy.configure_runtime(session_factory, settings, object_store, audit_store)
     # Injected AI/OCR engines. None means the endpoint answers 503
     # ai_not_configured; settings never name a URL or endpoint.
@@ -363,6 +365,7 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(admin.router)
     app.include_router(meetings.router)
     app.include_router(privacy.router)
     app.include_router(annotations.router)

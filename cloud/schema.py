@@ -44,7 +44,21 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    #: Legacy email/provider accounts keep an email; password accounts may not.
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    #: Set for built-in password accounts (lowercase, unique across the table).
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Self-describing scrypt hash; never a plaintext or reversible password.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'member'")
+    )
+    display_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    #: Disabled accounts keep their data but cannot authenticate or use a live
+    #: session; re-enabling restores access without a new account.
+    disabled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -55,6 +69,8 @@ class User(Base):
 
     __table_args__ = (
         UniqueConstraint("email", name="uq_users_email"),
+        UniqueConstraint("username", name="uq_users_username"),
+        CheckConstraint("role IN ('admin', 'member')", name="ck_users_role"),
         Index("ix_users_deleted_at", "deleted_at"),
     )
 
@@ -89,6 +105,32 @@ class AuthSession(Base):
     )
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LoginThrottle(Base):
+    """Failed password-login counters keyed by an opaque IP or username hash.
+
+    Only SHA-256 digests are stored, never an address or a username, so the
+    table cannot be used to enumerate accounts or client addresses. A row is
+    created on the first failure and deleted on a successful login.
+    """
+
+    __tablename__ = "login_throttles"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("failures >= 0", name="ck_login_throttles_failures"),
+    )
 
 
 class Meeting(Base):

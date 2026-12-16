@@ -18,6 +18,8 @@ from typing import Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from cloud import passwords
+
 # Plan line 55 and the global constraints: resumés are at most 20k characters
 # and images at most 5 MiB each (at most five images per interview input).
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -49,6 +51,10 @@ class Settings(BaseModel):
     #: The single identity the proxy authenticates. nginx overwrites the
     #: email header for every request, so it cannot be chosen by the client.
     proxy_auth_email: str | None = None
+    #: Built-in password provider: the first administrator is seeded at startup
+    #: from these two values. The hash is a scrypt string, never a password.
+    admin_username: str | None = None
+    admin_password_hash: str | None = Field(default=None, repr=False)
 
     cookie_secure: bool = True
     session_ttl_s: int = Field(default=43200, gt=0)
@@ -170,6 +176,33 @@ class Settings(BaseModel):
             raise ValueError("proxy_auth_email must be an email address")
         return normalized
 
+    @field_validator("admin_username")
+    @classmethod
+    def _admin_username_is_normalized(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return passwords.normalize_username(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("admin_password_hash")
+    @classmethod
+    def _admin_hash_is_well_formed(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not passwords.is_valid_hash(value):
+            raise ValueError("admin_password_hash must be a scrypt hash")
+        return value
+
+    @model_validator(mode="after")
+    def _admin_credentials_pair(self) -> "Settings":
+        if (self.admin_username is None) != (self.admin_password_hash is None):
+            raise ValueError(
+                "admin_username and admin_password_hash must be set together"
+            )
+        return self
+
     @field_validator("secret_key")
     @classmethod
     def _secret_not_blank(cls, value: str) -> str:
@@ -261,6 +294,14 @@ class Settings(BaseModel):
                 "production startup must refuse the fake identity provider "
                 "(gate G1: real provider not selected)"
             )
+        if self.auth_provider == "password":
+            if not self.admin_username or not self.admin_password_hash:
+                raise RuntimeError(
+                    "production password auth requires CLOUD_ADMIN_USERNAME "
+                    "and CLOUD_ADMIN_PASSWORD_HASH"
+                )
+            self._require_voiceprint_key_for_production()
+            return
         if self.auth_provider == "proxy":
             if not self.proxy_auth_secret or len(self.proxy_auth_secret) < 32:
                 raise RuntimeError(
@@ -302,6 +343,8 @@ class Settings(BaseModel):
             auth_provider=env.get("CLOUD_AUTH_PROVIDER", "fake_test"),
             proxy_auth_secret=env.get("CLOUD_PROXY_AUTH_SECRET") or None,
             proxy_auth_email=env.get("CLOUD_PROXY_AUTH_EMAIL") or None,
+            admin_username=env.get("CLOUD_ADMIN_USERNAME") or None,
+            admin_password_hash=env.get("CLOUD_ADMIN_PASSWORD_HASH") or None,
             cookie_secure=_env_bool(env.get("CLOUD_COOKIE_SECURE"), default=True),
             public_base_url=env.get("CLOUD_PUBLIC_BASE_URL") or None,
             host=env.get("CLOUD_HOST", "127.0.0.1"),

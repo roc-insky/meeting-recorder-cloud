@@ -94,6 +94,8 @@ class AuthContext:
     objects: Any = field(default=None, repr=False, compare=False)
     #: Append-only tombstone audit resolved from app.state for privacy calls.
     audit: Any = field(default=None, repr=False, compare=False)
+    #: Authorization role; "member" unless an administrator seeded the account.
+    role: str = "member"
 
     def require_db(self) -> Any:
         if self.db is None:
@@ -156,6 +158,34 @@ class SessionView(_Contract):
     user_id: str
     csrf_token: str
     expires_at: IsoUtc
+    #: Present for built-in password accounts; legacy provider accounts may
+    #: have no username, so clients fall back to a short user id.
+    username: str | None = None
+    display_name: str | None = None
+    role: str = "member"
+
+
+class PasswordLoginRequest(_Contract):
+    #: Bounds only guard against oversized bodies. Empty or malformed values
+    #: still receive the same generic 401 as a wrong password.
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+    next: str | None = Field(default=None, max_length=512)
+
+
+class CreateUserRequest(_Contract):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+    display_name: str | None = Field(default=None, max_length=100)
+    role: Literal["admin", "member"] = "member"
+
+
+class ResetPasswordRequest(_Contract):
+    password: str = Field(max_length=256)
+
+
+class UpdateUserRequest(_Contract):
+    disabled: bool
 
 
 # -- capture ---------------------------------------------------------------

@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import secrets
 from collections.abc import Mapping
 from datetime import datetime, timedelta
@@ -31,15 +32,16 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from cloud import limits, observability
+from cloud import limits, observability, passwords
 from cloud.contracts import (
     AuthContext,
     ForbiddenError,
     InvalidRequestError,
     NotFoundError,
+    PasswordLoginRequest,
     SessionView,
     UnauthorizedError,
     b64url_decode,
@@ -47,7 +49,7 @@ from cloud.contracts import (
     iso_utc,
 )
 from cloud.db import get_db
-from cloud.schema import AuthSession, User
+from cloud.schema import AuthSession, LoginThrottle, User
 from cloud.settings import Settings
 
 router = APIRouter(prefix="/api/cloud/auth", tags=["auth"])
@@ -55,6 +57,12 @@ router = APIRouter(prefix="/api/cloud/auth", tags=["auth"])
 _MAX_COOKIE_TOKEN_LENGTH = 512
 _MAX_NEXT_PATH_LENGTH = 512
 _LOGIN_NEXT_COOKIE_NAME = "cloud_login_next"
+#: Password-login throttling: ten failures inside five minutes lock the IP
+#: and username keys for five minutes. Counters live in PostgreSQL so a
+#: process restart cannot reset them.
+_LOGIN_WINDOW_S = 300
+_LOGIN_MAX_FAILURES = 10
+_LOGIN_LOCK_S = 300
 
 
 # -- identity provider seam ------------------------------------------------
@@ -188,6 +196,26 @@ class ProxyIdentityProvider:
         return _read_identity_code(self._key, code=code, now=now)
 
 
+class PasswordIdentityProvider:
+    """Marker provider for the built-in username/password flow.
+
+    Login does not use the OAuth pending-session round trip; POST
+    /api/cloud/auth/password authenticates directly. This provider exists so
+    startup still has one identity seam and the authorize endpoints can
+    refuse to run in password mode.
+    """
+
+    def authorize_url(
+        self, *, state: str, redirect_uri: str, login_hint: str | None
+    ) -> str:
+        return "/"
+
+    def identity_from_callback(
+        self, *, code: str, state: str, now: datetime
+    ) -> Identity:
+        raise IdentityError("password provider has no callback")
+
+
 def build_identity_provider(settings: Settings) -> IdentityProvider:
     if settings.auth_provider == "fake_test":
         return FakeIdentityProvider(settings.secret_key)
@@ -199,10 +227,46 @@ def build_identity_provider(settings: Settings) -> IdentityProvider:
         return ProxyIdentityProvider(
             settings.proxy_auth_secret, settings.proxy_auth_email
         )
+    if settings.auth_provider == "password":
+        return PasswordIdentityProvider()
     raise RuntimeError(
         f"identity provider {settings.auth_provider!r} is not implemented "
         "(gate G1: real provider not selected)"
     )
+
+
+def ensure_seeded_admin(settings: Settings, session_factory, clock) -> None:
+    """Create the configured first administrator once, never overwriting it.
+
+    The password hash comes from the environment, so no plaintext password is
+    ever stored in the repository, the database, or application logs. An
+    existing account with the configured username is left untouched; if it is
+    not an administrator, startup fails loudly instead of silently upgrading it.
+    """
+    username = settings.admin_username
+    password_hash = settings.admin_password_hash
+    if not username or not password_hash:
+        return
+    with session_factory() as db:
+        existing = db.scalar(select(User).where(User.username == username))
+        if existing is not None:
+            if existing.role != "admin":
+                raise RuntimeError(
+                    "configured admin_username belongs to a non-admin account"
+                )
+            return
+        db.add(
+            User(
+                id=str(uuid4()),
+                email=None,
+                username=username,
+                password_hash=password_hash,
+                role="admin",
+                display_name="管理员",
+                created_at=clock.now(),
+            )
+        )
+        db.commit()
 
 
 # -- helpers ---------------------------------------------------------------
@@ -305,7 +369,7 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
     )
 
 
-def _active_session(request: Request, db: Session) -> AuthSession:
+def _active_session(request: Request, db: Session) -> tuple[AuthSession, User]:
     settings = _settings(request)
     token = request.cookies.get(settings.session_cookie_name)
     if not token or len(token) > _MAX_COOKIE_TOKEN_LENGTH:
@@ -315,14 +379,14 @@ def _active_session(request: Request, db: Session) -> AuthSession:
     if row is None or row.user_id is None:
         raise UnauthorizedError()
     user = db.get(User, row.user_id)
-    if user is None or user.deleted_at is not None:
-        # A revoked account must never keep a usable session alive.
+    if user is None or user.deleted_at is not None or user.disabled_at is not None:
+        # A revoked or disabled account must never keep a usable session alive.
         raise UnauthorizedError()
     if row.consumed_at is not None or row.revoked_at is not None:
         raise UnauthorizedError()
     if row.expires_at <= now:
         raise UnauthorizedError("session_expired")
-    return row
+    return row, user
 
 
 # -- dependencies ----------------------------------------------------------
@@ -330,7 +394,7 @@ def _active_session(request: Request, db: Session) -> AuthSession:
 
 def require_user(request: Request, db: Session = Depends(get_db)) -> AuthContext:
     """Resolve the caller from the server-side session, or raise 401."""
-    row = _active_session(request, db)
+    row, user = _active_session(request, db)
     ctx = AuthContext(
         user_id=row.user_id,
         session_id=row.id,
@@ -339,6 +403,7 @@ def require_user(request: Request, db: Session = Depends(get_db)) -> AuthContext
         settings=request.app.state.settings,
         objects=getattr(request.app.state, "object_store", None),
         audit=getattr(request.app.state, "audit_store", None),
+        role=user.role,
     )
     # Budgets are enforced centrally before the handler can enqueue a task,
     # call a provider or write another chunk. Nothing here is read-modify-write
@@ -363,6 +428,19 @@ def require_csrf(
     return ctx
 
 
+def require_admin(ctx: AuthContext = Depends(require_user)) -> AuthContext:
+    """Require an administrator account; members receive a generic 403."""
+    if ctx.role != "admin":
+        raise ForbiddenError("admin_required")
+    return ctx
+
+
+def require_admin_csrf(ctx: AuthContext = Depends(require_csrf)) -> AuthContext:
+    if ctx.role != "admin":
+        raise ForbiddenError("admin_required")
+    return ctx
+
+
 def _reject_csrf(request: Request) -> None:
     observability.log_event(
         "csrf_rejected",
@@ -383,6 +461,71 @@ def _require_same_origin(request: Request, settings: Settings) -> None:
         raise ForbiddenError("csrf_failed")
 
 
+# -- password login throttling --------------------------------------------
+
+
+def _client_host(request: Request) -> str:
+    client = request.client
+    return client.host if client is not None and client.host else "unknown"
+
+
+def _throttle_key(prefix: str, value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return f"{prefix}:{digest}"
+
+
+def _login_throttle_keys(request: Request, username: str) -> list[str]:
+    candidate = username.strip().lower()[:64]
+    return [
+        _throttle_key("ip", _client_host(request)),
+        _throttle_key("user", candidate),
+    ]
+
+
+def _check_login_throttle(db: Session, keys: list[str], now: datetime) -> None:
+    rows = db.scalars(
+        select(LoginThrottle).where(LoginThrottle.key.in_(keys))
+    ).all()
+    retry_after = 0
+    for row in rows:
+        if row.locked_until is not None and row.locked_until > now:
+            retry_after = max(
+                retry_after, math.ceil((row.locked_until - now).total_seconds())
+            )
+    if retry_after:
+        raise limits.RateLimitError(retry_after)
+
+
+def _record_login_failure(db: Session, keys: list[str], now: datetime) -> None:
+    rows = {
+        row.key: row
+        for row in db.scalars(
+            select(LoginThrottle)
+            .where(LoginThrottle.key.in_(keys))
+            .with_for_update()
+        ).all()
+    }
+    for key in keys:
+        row = rows.get(key)
+        if row is None:
+            row = LoginThrottle(
+                key=key, window_start=now, failures=0, locked_until=None
+            )
+            db.add(row)
+        if row.window_start + timedelta(seconds=_LOGIN_WINDOW_S) <= now:
+            row.window_start = now
+            row.failures = 0
+            row.locked_until = None
+        row.failures += 1
+        if row.failures >= _LOGIN_MAX_FAILURES:
+            row.locked_until = now + timedelta(seconds=_LOGIN_LOCK_S)
+    db.commit()
+
+
+def _clear_login_failures(db: Session, keys: list[str]) -> None:
+    db.execute(delete(LoginThrottle).where(LoginThrottle.key.in_(keys)))
+
+
 # -- routes ----------------------------------------------------------------
 
 
@@ -394,6 +537,10 @@ def start_login(
     db: Session = Depends(get_db),
 ) -> Response:
     settings = _settings(request)
+    if settings.auth_provider == "password":
+        # Password accounts sign in with the form; there is no provider
+        # consent screen to visit.
+        return RedirectResponse("/", status_code=303)
     now = _now(request)
     raw_token = secrets.token_urlsafe(32)
     state = secrets.token_urlsafe(32)
@@ -420,6 +567,81 @@ def start_login(
     return response
 
 
+@router.post("/password")
+def password_login(
+    payload: PasswordLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Response:
+    """Authenticate a built-in username/password account directly.
+
+    The response is deliberately uniform for every failure: unknown user,
+    disabled account, legacy account without a password and a wrong password
+    all return the same 401. Repeated failures lock both the client address and
+    the attempted username for a short window.
+    """
+    settings = _settings(request)
+    _require_same_origin(request, settings)
+    now = _now(request)
+    try:
+        username = passwords.normalize_username(payload.username)
+    except ValueError:
+        username = None
+    keys = _login_throttle_keys(request, payload.username)
+    _check_login_throttle(db, keys, now)
+
+    user = (
+        db.scalar(select(User).where(User.username == username))
+        if username is not None
+        else None
+    )
+    if (
+        user is None
+        or user.deleted_at is not None
+        or user.disabled_at is not None
+        or not user.password_hash
+    ):
+        passwords.verify_unknown_user(payload.password)
+        authenticated = False
+    else:
+        authenticated = passwords.verify_password(payload.password, user.password_hash)
+
+    if not authenticated or user is None:
+        _record_login_failure(db, keys, now)
+        raise UnauthorizedError("login_failed")
+
+    _clear_login_failures(db, keys)
+    raw_token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(32)
+    session = AuthSession(
+        id=hash_session_token(raw_token),
+        user_id=user.id,
+        csrf_token=csrf_token,
+        state=None,
+        state_expires_at=None,
+        expires_at=now + timedelta(seconds=settings.session_ttl_s),
+        created_at=now,
+        authenticated_at=now,
+    )
+    db.add(session)
+    db.commit()
+
+    next_path = _safe_next_path(payload.next)
+    body = SessionView(
+        user_id=user.id,
+        csrf_token=csrf_token,
+        expires_at=iso_utc(session.expires_at),
+        username=user.username,
+        display_name=user.display_name,
+        role=user.role,
+    ).model_dump(mode="json")
+    body["next"] = next_path
+    response = JSONResponse(body)
+    _set_session_cookie(response, settings, raw_token, settings.session_ttl_s)
+    _set_csrf_cookie(response, settings, csrf_token, settings.session_ttl_s)
+    return response
+
+
 @router.get("/method")
 def login_method(request: Request) -> Response:
     """Public description of the login screen this deployment needs.
@@ -428,12 +650,15 @@ def login_method(request: Request) -> Response:
     the single identity, so the gate offers one button.
     """
     provider = _settings(request).auth_provider
-    return JSONResponse(
-        {
-            "provider": provider,
-            "email_required": provider != "proxy",
-        }
-    )
+    body: dict[str, object] = {
+        "provider": provider,
+        "email_required": provider not in ("proxy", "password"),
+    }
+    if provider == "password":
+        # The extra key is only present for password deployments so the
+        # existing email/proxy response shape stays unchanged.
+        body["password_required"] = True
+    return JSONResponse(body)
 
 
 @router.get("/proxy/authorize")
@@ -554,9 +779,9 @@ def login_callback(
         user = User(id=str(uuid4()), email=email, created_at=now)
         db.add(user)
         db.flush()
-    elif user.deleted_at is not None:
-        # Never resurrect or authenticate a revoked account; the failure stays
-        # generic so it reveals nothing about account existence.
+    elif user.deleted_at is not None or user.disabled_at is not None:
+        # Never resurrect or authenticate a revoked or disabled account; the
+        # failure stays generic so it reveals nothing about account existence.
         db.rollback()
         raise UnauthorizedError("login_failed")
 
@@ -580,7 +805,12 @@ def login_callback(
     next_path = _safe_next_path(request.cookies.get(_LOGIN_NEXT_COOKIE_NAME))
     if next_path is None:
         body = SessionView(
-            user_id=user.id, csrf_token=csrf_token, expires_at=iso_utc(session.expires_at)
+            user_id=user.id,
+            csrf_token=csrf_token,
+            expires_at=iso_utc(session.expires_at),
+            username=user.username,
+            display_name=user.display_name,
+            role=user.role,
         )
         response: Response = JSONResponse(body.model_dump(mode="json"))
     else:
@@ -596,11 +826,18 @@ def login_callback(
 
 @router.get("/session")
 def read_session(ctx: AuthContext = Depends(require_user)) -> Response:
-    row = ctx.require_db().get(AuthSession, ctx.session_id)
-    if row is None:
+    db = ctx.require_db()
+    row = db.get(AuthSession, ctx.session_id)
+    user = db.get(User, ctx.user_id)
+    if row is None or user is None:
         raise UnauthorizedError()
     body = SessionView(
-        user_id=ctx.user_id, csrf_token=row.csrf_token, expires_at=iso_utc(row.expires_at)
+        user_id=ctx.user_id,
+        csrf_token=row.csrf_token,
+        expires_at=iso_utc(row.expires_at),
+        username=user.username,
+        display_name=user.display_name,
+        role=user.role,
     )
     return JSONResponse(body.model_dump(mode="json"))
 

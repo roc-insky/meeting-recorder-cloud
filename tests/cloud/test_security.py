@@ -1363,20 +1363,15 @@ class SecurityCase(CloudCase):
         self.expect(listed, 200)
         self.assertNotIn(profile, {item["id"] for item in listed.json()})
 
-    # -- 8. no default administration surface ----------------------------
+    # -- 8. administration is administrator-only -------------------------
 
-    def test_admin_has_no_default_business_browsing_interface(self) -> None:
-        for route in self.app.routes:
-            path = getattr(route, "path", "")
-            self.assertNotIn("/admin", path)
-            self.assertNotIn("/users", path)
-
-        for path in (
-            "/api/cloud/admin/meetings",
-            "/api/cloud/admin/users",
-            "/api/cloud/users",
-        ):
-            self.expect(self.a.get(path), 404, "not_found")
+    def test_admin_surface_requires_administrator(self) -> None:
+        # Account management exists now, but it is a narrow administrator API:
+        # a member sees only a generic 403, and there is no business-browsing
+        # shortcut such as /api/cloud/users or an admin meetings listing.
+        self.expect(self.a.get("/api/cloud/admin/users"), 403, "admin_required")
+        self.expect(self.a.get("/api/cloud/admin/meetings"), 404, "not_found")
+        self.expect(self.a.get("/api/cloud/users"), 404, "not_found")
         for path in ("/docs", "/openapi.json", "/redoc"):
             self.assertEqual(self.a.get(path).status_code, 404)
 
