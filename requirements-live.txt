@@ -1,0 +1,18 @@
+# Optional Linux live-transcription stack for the cloud API.
+#
+# Install it into the same virtualenv as requirements-cloud.lock:
+#
+#   .venv/bin/pip install --requirement requirements-live.txt
+#
+# It is deliberately separate so the base API image/service can start (and
+# record/upload/seal) without any ASR wheel. CLOUD_LIVE_TRANSCRIPTION=1 mounts
+# /api/cloud/live only after these imports and the models are available;
+# otherwise the capability stays false and the page records normally.
+#
+# CPU-only: CTranslate2 int8, one serialized inference. The first start
+# downloads the Silero VAD file and the selected faster-whisper model into
+# CLOUD_MODEL_CACHE (default /var/lib/meeting-recorder/models in production).
+numpy==2.5.5
+sherpa-onnx==2.0.4
+faster-whisper==1.2.1
+zhconv==1.4.3

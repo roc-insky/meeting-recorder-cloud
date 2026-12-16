@@ -74,6 +74,41 @@ it (and its password) untouched.
 7. Sign in at `https://meeting.rocinsky.top/` as the administrator, open
    `用户管理`, and create member accounts with initial passwords.
 
+## Optional live transcription
+
+The browser can show text while recording through `/api/cloud/live`. This is a
+separate, CPU-only stack: Silero VAD plus faster-whisper (CTranslate2 int8). It
+never runs from server hardware and never writes live text into the meeting
+transcript.
+
+Install the optional wheels in the same virtualenv after the base lock:
+
+```sh
+sudo -u ubuntu /opt/meeting-recorder/.venv/bin/pip install \
+  --requirement /opt/meeting-recorder/requirements-live.txt
+```
+
+Then set these in `cloud.env` and restart the service:
+
+```sh
+CLOUD_LIVE_TRANSCRIPTION=1
+CLOUD_LIVE_MODEL=small
+CLOUD_LIVE_CPU_THREADS=2
+CLOUD_MODEL_CACHE=/var/lib/meeting-recorder/models
+```
+
+The first start downloads the VAD file and the faster-whisper model into
+`CLOUD_MODEL_CACHE`; the directory must be writable by `ubuntu` and outbound
+HTTPS to GitHub and Hugging Face must work. If a wheel or model is missing, the
+API still starts and `/api/cloud/capabilities` reports
+`live_transcription: false` (or `live_state: failed` after a failed warm-up),
+so the page keeps recording and saving normally. Test the first warm-up on the
+VPS and watch `journalctl -u meeting-cloud`; `small` is the low-latency default,
+and `medium`/`large-v3` need more RAM and CPU.
+
+The health endpoint keeps `model: false` because the background worker remains
+disabled; live transcription is independent of it.
+
 ## What is intentionally not running
 
 The worker is not enabled: no approved ASR engine exists for Linux yet, so

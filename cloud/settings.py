@@ -72,8 +72,17 @@ class Settings(BaseModel):
     #: probe reports "model: false"; nothing is ever downloaded to satisfy it.
     model_manifest_path: str | None = None
     #: Directory that manifest file entries are relative to. Unset means the
-    #: manifest's own directory. Only local bytes are ever verified.
+    #: manifest's own directory. Only local bytes are ever verified. Also the
+    #: download/cache root for the optional live ASR models.
     model_cache_dir: str | None = None
+    #: Enable browser live transcription backed by faster-whisper on CPU.
+    #: Off by default so a deployment without the optional wheels and model
+    #: files still starts and simply does not advertise the feature.
+    live_transcription: bool = False
+    #: faster-whisper model name or a local model directory.
+    live_model: str = "small"
+    #: CPU threads used by CTranslate2; leaves headroom for the API process.
+    live_cpu_threads: int = Field(default=2, ge=1, le=32)
     #: Proxy hops whose X-Forwarded-For/Proto headers uvicorn may trust.
     #: A wildcard is refused: the API only ever sees the TLS proxy.
     forwarded_allow_ips: str = "127.0.0.1"
@@ -351,6 +360,11 @@ class Settings(BaseModel):
             port=int(env.get("CLOUD_PORT", "8300")),
             model_manifest_path=env.get("CLOUD_MODEL_MANIFEST") or None,
             model_cache_dir=env.get("CLOUD_MODEL_CACHE") or None,
+            live_transcription=_env_bool(
+                env.get("CLOUD_LIVE_TRANSCRIPTION"), default=False
+            ),
+            live_model=env.get("CLOUD_LIVE_MODEL", "small"),
+            live_cpu_threads=int(env.get("CLOUD_LIVE_CPU_THREADS", "2")),
             forwarded_allow_ips=env.get(
                 "CLOUD_FORWARDED_ALLOW_IPS", "127.0.0.1"
             ),

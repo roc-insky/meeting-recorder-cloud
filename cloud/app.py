@@ -7,6 +7,7 @@ never imports the local recorder controller or web_server.py.
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -42,6 +43,8 @@ from cloud.db import create_database_engine, make_session_factory
 from cloud.limits import RateLimitError
 from cloud.objects import object_store_from_env
 from cloud.settings import Settings
+
+_LOG = logging.getLogger(__name__)
 
 #: Raised by the body-limit receive wrapper. It must be a distinct type so the
 #: request validation and generic exception handlers cannot turn it into a 500.
@@ -251,11 +254,37 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
     app.state.object_store = object_store
     app.state.audit_store = audit_store
     # Optional deployment features are explicit state, never inferred from a
-    # route that happened to be mounted. cloud_dev.py turns this on after it
-    # includes the development-only live transcription router.
-    app.state.live_transcription = bool(
-        deps.get("live_transcription", False)
-    )
+    # route that happened to be mounted. An injected service is used by tests;
+    # an explicit live_transcription key preserves the old injection contract
+    # (advertise the flag without mounting production routes). Otherwise the
+    # production router is mounted only when every optional wheel is present.
+    live_service = deps.get("live_service")
+    if (
+        live_service is None
+        and "live_transcription" not in deps
+        and settings.live_transcription
+    ):
+        try:
+            from cloud.live_asr import LiveService, missing_dependencies
+
+            missing = missing_dependencies()
+            if missing:
+                _LOG.warning(
+                    "live transcription disabled; missing optional modules: %s",
+                    ", ".join(missing),
+                )
+            else:
+                live_service = LiveService(settings)
+        except Exception:  # noqa: BLE001 - optional feature must not stop the API
+            _LOG.exception("live transcription could not be enabled")
+    if live_service is not None:
+        app.state.live_transcription = True
+        app.state.live_path = getattr(live_service, "path", "/api/cloud/live")
+        app.state.live_service = live_service
+    else:
+        app.state.live_transcription = bool(
+            deps.get("live_transcription", False)
+        )
     auth.ensure_seeded_admin(settings, session_factory, clock)
     privacy.configure_runtime(session_factory, settings, object_store, audit_store)
     # Injected AI/OCR engines. None means the endpoint answers 503
@@ -387,4 +416,7 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
     app.include_router(transcripts.router)
     app.include_router(playback.router)
     app.include_router(voiceprints.router)
+    if live_service is not None:
+        app.include_router(live_service.router)
+        live_service.warm_up_async()
     return app

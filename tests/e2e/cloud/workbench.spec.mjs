@@ -646,6 +646,23 @@ test("live transcription appears only when the deployment advertises it", async 
   expect(state.liveRequests).toBe(0);
 });
 
+test("a failed live model is reported without breaking recording", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: {
+      live_transcription: true,
+      live_path: "/api/cloud/live",
+      live_state: "failed",
+    },
+  });
+  await openWorkbench(page);
+
+  await expect(page.getByTestId("recorder-live")).toBeHidden();
+  await expect(page.getByTestId("recorder-live-unavailable")).toBeVisible();
+  await expect(page.getByTestId("recorder-live-unavailable")).toHaveText(
+    "实时转写模型未能加载，录音仍会完整保存。",
+  );
+});
+
 test("a finalized live line keeps its text inside the clickable button", async ({ page }) => {
   await page.goto("/tests/browser/cloud/fixture.html");
   const built = await page.evaluate(async () => {

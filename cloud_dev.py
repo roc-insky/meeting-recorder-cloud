@@ -59,8 +59,10 @@ def build_app():
 
     app.include_router(dev_live.router)
     # The browser asks /api/cloud/capabilities before offering live
-    # transcription; only this development entrypoint turns it on.
+    # transcription; only this development entrypoint turns it on. The path
+    # lets the recorder use whichever router the deployment actually mounted.
     app.state.live_transcription = True
+    app.state.live_path = "/api/dev-live"
     dev_live.warm_up_async()
     # 会后转写（仅开发）：本机 mlx-whisper 当 adapter 轮询任务队列，封存并入队后出稿。
     # CLOUD_DEV_WORKER=0 可关掉。生产 worker（cloud/worker.py）与 model-manifest 未改动。

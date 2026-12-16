@@ -6,8 +6,9 @@ browser must never infer one from a failed request or from an HTTP 404.
 
 Keeping this explicit matters for the recorder: the development server mounts
 '/api/dev-live' for local live transcription, while the production cloud app
-deliberately does not ship that MLX-only stack. Advertising the difference
-lets the workbench hide the control instead of sending a request that is
+mounts '/api/cloud/live' only when CLOUD_LIVE_TRANSCRIPTION is enabled and the
+optional faster-whisper stack is importable. Advertising the path lets the
+workbench use the mounted router instead of hard-coding a request that may be
 guaranteed to fail.
 """
 
@@ -31,7 +32,24 @@ def capabilities(request: Request) -> JSONResponse:
     live_transcription = bool(
         getattr(request.app.state, "live_transcription", False)
     )
+    payload: dict[str, str | bool] = {
+        "live_transcription": live_transcription
+    }
+    live_path = getattr(request.app.state, "live_path", None)
+    if live_transcription and live_path:
+        payload["live_path"] = str(live_path)
+        service = getattr(request.app.state, "live_service", None)
+        state = None
+        if service is not None:
+            try:
+                state = service.status().get("state")
+            except Exception:  # noqa: BLE001 - capability must stay public
+                state = None
+        else:
+            state = getattr(request.app.state, "live_state", None)
+        if state:
+            payload["live_state"] = str(state)
     return JSONResponse(
-        {"live_transcription": live_transcription},
+        payload,
         headers={"Cache-Control": "no-store"},
     )

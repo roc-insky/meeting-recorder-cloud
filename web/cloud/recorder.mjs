@@ -1,6 +1,6 @@
 // 浏览器录音面板：点击“开始录音”→ 浏览器请求麦克风授权 → getUserMedia 采集 →
 // MediaRecorder 分片 → IndexedDB 缓冲 → 带租约上传到 /api/cloud/uploads。
-// 勾选“实时转写”时，同一路麦克风音频另走 AudioWorklet → 16 kHz PCM → /api/dev-live（仅开发服务提供）。
+// 勾选“实时转写”时，同一路麦克风音频另走 AudioWorklet → 16 kHz PCM → 部署声明的 live 路径。
 //
 // 所有动态文本都通过 textContent 写入 DOM；面板只汇报真实状态，不编造转写结果。
 
@@ -15,7 +15,7 @@ const SNAPSHOT_MS = 1000;
 const LIVE_RATE = 16000;
 // 每 400ms 交一次音频：句末定稿后最多再等一拍就能拿到文字，比 1s 更跟手。
 const LIVE_FLUSH_MS = 400;
-const LIVE_PATH = "/api/dev-live";
+const DEFAULT_LIVE_PATH = "/api/dev-live";
 const CAPABILITIES_PATH = "/api/cloud/capabilities";
 
 const ERROR_TEXT = Object.freeze({
@@ -186,6 +186,8 @@ export function mountRecorder(root, options = {}) {
   let current = null; // 进行中的录音上下文
   let busy = false;
   let liveSupported = false;
+  let liveFailed = false;
+  let livePath = DEFAULT_LIVE_PATH;
   const sleep = (ms) => new Promise((resolve) => win.setTimeout(resolve, ms));
 
   function setStatus(text, tone = "") {
@@ -254,7 +256,7 @@ export function mountRecorder(root, options = {}) {
 
   // -- live transcription ---------------------------------------------------
   async function startLive(stream) {
-    const created = await client.request(LIVE_PATH, { method: "POST" });
+    const created = await client.request(livePath, { method: "POST" });
     const live = {
       id: created.id,
       pending: [],
@@ -307,7 +309,7 @@ export function mountRecorder(root, options = {}) {
       live.pending = [];
       live.pendingSamples = 0;
       live.inflight = client
-        .request(LIVE_PATH + "/" + live.id + "/pcm", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: merged })
+        .request(livePath + "/" + live.id + "/pcm", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: merged })
         .then((result) => {
           live.modelState = result.model_state;
           // 这一拍有文字就继续追着取，别等下一块音频才把刚识别好的句子带回来。
@@ -334,9 +336,13 @@ export function mountRecorder(root, options = {}) {
 
   function updateLiveNote(live) {
     if (live.error) return;
+    if (live.modelState === "failed") {
+      note.textContent = "实时转写模型加载失败，录音仍会完整保存。";
+      return;
+    }
     note.textContent =
       live.modelState === "ready"
-        ? "实时转写已就绪（仅开发服务提供，文字不保存到云端）。"
+        ? "实时转写已就绪（文字仅显示在此页面，不保存到云端）。"
         : "实时转写模型加载中，首次约需 1 分钟，期间说的话会在加载完成后依次转写。";
   }
 
@@ -361,11 +367,11 @@ export function mountRecorder(root, options = {}) {
         at += part.length;
       }
       if (merged.length) {
-        const sent = await client.request(LIVE_PATH + "/" + live.id + "/pcm", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: merged });
+        const sent = await client.request(livePath + "/" + live.id + "/pcm", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: merged });
         addLiveText(sent.texts);
       }
       note.textContent = "正在完成最后几句的转写…";
-      const done = await client.request(LIVE_PATH + "/" + live.id + "/finish", { method: "POST" });
+      const done = await client.request(livePath + "/" + live.id + "/finish", { method: "POST" });
       addLiveText(done.texts);
       clearLivePartial();
       note.textContent = "实时转写已结束（文字仅显示在此页面，没有保存到云端）。";
@@ -667,12 +673,23 @@ export function mountRecorder(root, options = {}) {
   async function loadCapabilities() {
     try {
       const capabilities = await client.request(CAPABILITIES_PATH);
+      const candidate = capabilities && capabilities.live_path;
+      if (
+        typeof candidate === "string" &&
+        candidate.startsWith("/api/") &&
+        !candidate.includes("..")
+      ) {
+        livePath = candidate;
+      }
+      liveFailed = Boolean(capabilities && capabilities.live_state === "failed");
       liveSupported = Boolean(
         capabilities && capabilities.live_transcription === true,
       );
     } catch {
       liveSupported = false;
+      liveFailed = false;
     }
+    if (liveFailed) liveSupported = false;
     liveBox.disabled = Boolean(current) || !liveSupported;
     liveLabel.hidden = !liveSupported;
     if (liveSupported) {
@@ -680,7 +697,9 @@ export function mountRecorder(root, options = {}) {
       liveHint.hidden = true;
     } else {
       liveBox.checked = false;
-      liveHint.textContent = "当前部署未启用实时转写，录音仍会完整保存。";
+      liveHint.textContent = liveFailed
+        ? "实时转写模型未能加载，录音仍会完整保存。"
+        : "当前部署未启用实时转写，录音仍会完整保存。";
       liveHint.hidden = false;
     }
   }
