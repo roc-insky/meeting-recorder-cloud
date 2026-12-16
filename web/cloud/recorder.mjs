@@ -212,6 +212,7 @@ export function mountRecorder(root, options = {}) {
   // 边说边出的临时文本：始终只保留一条，随识别结果原地更新；整句定稿时自动消失。
   let livePartialLi = null;
   let liveFinalStartMs = -1; // 最近一条定稿的起点：更早的迟到草稿直接丢弃
+  let liveFinals = []; // 本场已定稿的句子 {start_ms, text}：结束录音后随会议一起保存
 
   function setLivePartial(text, startMs) {
     if (!livePartialLi) {
@@ -242,6 +243,7 @@ export function mountRecorder(root, options = {}) {
       }
       clearLivePartial();
       liveFinalStartMs = Math.max(liveFinalStartMs, startMs);
+      liveFinals.push({ start_ms: startMs, text: item.text });
       liveList.append(buildLiveItem(doc, item.text, startMs));
       added = true;
     }
@@ -349,7 +351,7 @@ export function mountRecorder(root, options = {}) {
     }
     note.textContent =
       live.modelState === "ready"
-        ? "实时转写已就绪（文字仅显示在此页面，不保存到云端）。"
+        ? "实时转写已就绪（结束录音后，文字会随会议保存到云端）。"
         : "实时转写模型加载中，首次约需 1 分钟，期间说的话会在加载完成后依次转写。";
   }
 
@@ -381,7 +383,7 @@ export function mountRecorder(root, options = {}) {
       const done = await client.request(livePath + "/" + live.id + "/finish", { method: "POST" });
       addLiveText(done.texts);
       clearLivePartial();
-      note.textContent = "实时转写已结束（文字仅显示在此页面，没有保存到云端）。";
+      note.textContent = "实时转写已结束（文字将随会议保存，之后在历史记录里可查看）。";
     } catch (error) {
       note.textContent = "实时转写收尾失败：" + describeError(error);
     }
@@ -453,6 +455,7 @@ export function mountRecorder(root, options = {}) {
     liveList.replaceChildren();
     clearLivePartial();
     liveFinalStartMs = -1;
+    liveFinals = [];
     note.textContent = "";
     liveCard.hidden = !liveBox.checked;
     try {
@@ -569,6 +572,35 @@ export function mountRecorder(root, options = {}) {
     }
   }
 
+  // 录音时的实时转写定稿句：存成这场会议的一份文字稿，历史记录里点开仍能看到。
+  // 保存失败不影响音频与会后转写，只在状态条里如实提示。
+  async function saveLiveTranscript(meetingId, inputVersion, finals) {
+    if (!finals.length) return false;
+    const base = "/api/cloud/meetings/" + encodeURIComponent(meetingId);
+    try {
+      await client.request(base + "/transcripts/live", {
+        method: "POST",
+        body: { input_version: inputVersion, segments: finals },
+      });
+    } catch (error) {
+      if (error && error.status === 401) return false;
+      // 409：这份录音已经有文字稿（例如会后转写先到），不必再存。
+      if (!error || error.status !== 409) {
+        // 状态条随后会换成“正在转写…”，失败提示放在不会被覆盖的说明行里。
+        note.textContent = "音频已保存，但实时转写文字没有保存：" + describeError(error);
+      }
+      return false;
+    }
+    win.dispatchEvent(new win.CustomEvent("workbench:refresh"));
+    return true;
+  }
+
+  // 停止后：先保存实时转写文字，再入队会后转写并轮询；出稿就刷新中栏。
+  async function finishAfterSeal(meetingId, inputVersion, finals) {
+    await saveLiveTranscript(meetingId, inputVersion, finals);
+    await watchTranscript(meetingId, inputVersion);
+  }
+
   // 停止后：入队一次会后转写，然后轮询文字稿；出稿就刷新中栏。
   async function watchTranscript(meetingId, inputVersion) {
     const base = "/api/cloud/meetings/" + encodeURIComponent(meetingId);
@@ -595,8 +627,15 @@ export function mountRecorder(root, options = {}) {
         if (error && error.status === 401) return;
         continue;
       }
+      // 实时转写草稿（warnings 含 live_transcript）不算会后文字稿，继续等真正的稿。
       const ready = Array.isArray(versions)
-        ? versions.find((version) => version && Array.isArray(version.segments) && version.segments.length)
+        ? versions.find(
+            (version) =>
+              version &&
+              Array.isArray(version.segments) &&
+              version.segments.length &&
+              !(Array.isArray(version.warnings) && version.warnings.includes("live_transcript")),
+          )
         : null;
       if (ready) {
         setStatus("会后文字稿已生成，已显示在中间一栏。", "success");
@@ -635,7 +674,7 @@ export function mountRecorder(root, options = {}) {
         sealed.status === "complete" ? "success" : "warning",
       );
       if (sealed.status === "complete" && Number.isInteger(sealed.input_version)) {
-        void watchTranscript(ctx.meetingId, sealed.input_version);
+        void finishAfterSeal(ctx.meetingId, sealed.input_version, liveFinals.slice());
       }
     } else {
       setStatus("录音已结束，但封存失败；已缓存的音频会在重新登录后继续上传。", "warning");

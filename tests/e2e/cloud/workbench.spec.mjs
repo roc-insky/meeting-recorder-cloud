@@ -1416,3 +1416,172 @@ test("transport spans the workbench outside the rail and reflects recording stat
   await expect(page.getByTestId("recording-strip")).toHaveAttribute("data-recording", "false");
   await expect(page.getByTestId("stop-recording")).toHaveCount(0);
 });
+
+// -- live transcript persistence ------------------------------------------
+// Drives the real recorder (fake microphone from the Chromium flags) and
+// mocks only the network, so what is asserted is the exact request the page
+// sends after the recording is sealed.
+async function mockRecordingBackend(page, options = {}) {
+  const calls = { liveSaves: [], taskFinal: 0, refreshes: 0 };
+  const json = (route, body, status = 200) =>
+    route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  let finalDone = false;
+  let pcmServed = false;
+  await page.route("**/api/cloud/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    if (path === "/api/cloud/meetings" && method === "POST") {
+      await json(route, { id: "m-new", title: "新会议", mode: "mic", generation: 0, current_transcript_id: null, deleted_at: null }, 201);
+    } else if (path === "/api/cloud/capture-lease" && method === "POST") {
+      await json(route, { lease_token: "lease-1" }, 201);
+    } else if (path === "/api/cloud/capture-lease/heartbeat" || path === "/api/cloud/capture-lease/release") {
+      await json(route, {});
+    } else if (path === "/api/cloud/uploads" && method === "POST") {
+      await json(route, { id: "up-new" }, 201);
+    } else if (/\/uploads\/[^/]+\/epochs$/.test(path)) {
+      await json(route, {}, 201);
+    } else if (/\/uploads\/[^/]+\/chunks\//.test(path) && method === "PUT") {
+      await json(route, { accepted: true, duplicate: false, contiguous_ms: 1000, missing: [] });
+    } else if (/\/uploads\/[^/]+\/seal$/.test(path) && method === "POST") {
+      await json(route, { status: "complete", input_version: 4, gaps: [] });
+    } else if (path === "/api/cloud/live" && method === "POST") {
+      await json(route, { id: "live-1", model_state: "ready" });
+    } else if (/\/live\/live-1\/pcm$/.test(path)) {
+      // Like the real service, each sentence is returned once.
+      if (pcmServed) {
+        await json(route, { model_state: "ready", texts: [] });
+        return;
+      }
+      pcmServed = true;
+      await json(route, {
+        model_state: "ready",
+        texts: [
+          { text: "第一句", start_s: 1.2 },
+          { text: "第二句", start_s: 3 },
+          { text: "草稿不保存", start_s: 5, partial: true },
+        ],
+      });
+    } else if (/\/live\/live-1\/finish$/.test(path)) {
+      await json(route, { texts: [{ text: "收尾句", start_s: 6.5 }] });
+    } else if (path === "/api/cloud/meetings/m-new/transcripts/live" && method === "POST") {
+      const body = JSON.parse(request.postData() ?? "{}");
+      calls.liveSaves.push(body);
+      if (options.saveStatus && options.saveStatus !== 201) {
+        await json(route, { error: "boom" }, options.saveStatus);
+      } else {
+        finalDone = true;
+        await json(route, { id: "live-v", meeting_id: "m-new", segments: [], speakers: [], warnings: ["live_transcript"], empty: false, status: "complete" }, 201);
+      }
+    } else if (path === "/api/cloud/meetings/m-new/tasks/final" && method === "POST") {
+      calls.taskFinal += 1;
+      await json(route, { id: "task-1", status: "waiting" });
+    } else if (path === "/api/cloud/meetings/m-new/transcripts" && method === "GET") {
+      await json(
+        route,
+        finalDone
+          ? [
+              {
+                id: "live-v",
+                meeting_id: "m-new",
+                segments: [{ id: "x", start_ms: 1200, end_ms: 3000, text: "第一句" }],
+                speakers: [],
+                warnings: ["live_transcript"],
+                empty: false,
+                status: "complete",
+              },
+            ]
+          : [],
+      );
+    } else {
+      await route.fallback();
+    }
+  });
+  await page.exposeFunction("__countRefresh", () => {
+    calls.refreshes += 1;
+  });
+  await page.addInitScript(() => {
+    window.addEventListener("workbench:refresh", () => window.__countRefresh());
+  });
+  return calls;
+}
+
+async function recordOnce(page) {
+  await page.getByTestId("recorder-live").check();
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("结束录音");
+  await expect(page.getByTestId("recorder-live-item").first()).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("开始录音", { timeout: 20_000 });
+}
+
+test("stopping a recording saves the finalized live sentences with the meeting", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  const calls = await mockRecordingBackend(page);
+  await openWorkbench(page);
+
+  await recordOnce(page);
+
+  await expect.poll(() => calls.liveSaves.length).toBe(1);
+  expect(calls.liveSaves[0]).toEqual({
+    input_version: 4,
+    segments: [
+      { start_ms: 1200, text: "第一句" },
+      { start_ms: 3000, text: "第二句" },
+      { start_ms: 6500, text: "收尾句" },
+    ],
+  });
+  await expect(page.getByTestId("recorder-live-note")).toContainText("随会议保存");
+  await expect(page.getByTestId("recorder-live-note")).not.toContainText("不保存");
+  await expect.poll(() => calls.taskFinal).toBe(1);
+  await expect.poll(() => calls.refreshes).toBeGreaterThan(0);
+});
+
+test("a recording without live text saves no live transcript", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  const calls = await mockRecordingBackend(page);
+  await openWorkbench(page);
+
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("结束录音");
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("开始录音", { timeout: 20_000 });
+  await expect.poll(() => calls.taskFinal).toBe(1);
+  expect(calls.liveSaves).toEqual([]);
+});
+
+test("a failed live-text save is reported and does not stop the after-meeting transcription", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  const calls = await mockRecordingBackend(page, { saveStatus: 500 });
+  await openWorkbench(page);
+
+  await recordOnce(page);
+
+  await expect(page.getByTestId("recorder-live-note")).toContainText("实时转写文字没有保存");
+  await expect.poll(() => calls.taskFinal).toBe(1);
+});
+
+test("a saved live transcript is labelled as a live draft, not a final transcript", async ({ page }) => {
+  await mockApi(page, {
+    transcripts: {
+      m1: [makeTranscript({ id: "t2", status: "complete", warnings: ["live_transcript"], speakers: [] })],
+      m2: [],
+    },
+  });
+  await openWorkbench(page);
+  await expect(page.getByTestId("transcript-segment").first()).toBeVisible();
+  await expect(page.getByTestId("transcript-panel")).toContainText("实时稿");
+  await expect(page.getByTestId("transcript-panel")).not.toContainText("最终稿");
+});

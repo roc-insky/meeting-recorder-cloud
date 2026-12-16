@@ -341,6 +341,10 @@ function meetingModeLabel(meeting) {
 
 function transcriptStatusLabel(transcript) {
   if (!transcript) return "";
+  // 录音时保存下来的实时转写：不是会后识别的最终稿，如实标注。
+  if (Array.isArray(transcript.warnings) && transcript.warnings.includes("live_transcript")) {
+    return "实时稿";
+  }
   return STATUS_LABELS[transcript.status] || String(transcript.status || "");
 }
 

@@ -77,9 +77,12 @@ it (and its password) untouched.
 ## Optional live transcription
 
 The browser can show text while recording through `/api/cloud/live`. This is a
-separate, CPU-only stack: Silero VAD plus faster-whisper (CTranslate2 int8). It
-never runs from server hardware and never writes live text into the meeting
-transcript.
+separate, CPU-only stack: Silero VAD plus faster-whisper (CTranslate2 int8). The
+server never stores live audio. When a recording ends, the browser posts the
+finalized sentences to `POST /api/cloud/meetings/{id}/transcripts/live`; they are
+kept as one transcript version marked `live_transcript` (shown as "实时稿"), so
+the history view still has text without a worker. It is saved once per recording
+and never over an existing transcript; a later worker transcript supersedes it.
 
 Install the optional wheels in the same virtualenv after the base lock:
 
@@ -126,7 +129,8 @@ disabled; live transcription is independent of it.
 
 The worker is not enabled: no approved ASR engine exists for Linux yet, so
 `cloud.worker` would exit with `worker_processor_not_configured`. Recording,
-upload, playback, transcript display, annotations, positions, voiceprints and
+upload, playback (the browser-playable mix is decoded from the saved chunks on
+first play and cached), transcript display, annotations, positions, voiceprints and
 privacy endpoints work; new transcription jobs stay queued. `model` in
 `/api/cloud/health` is `false` while the manifest is empty, and that is a
 200 response by design.

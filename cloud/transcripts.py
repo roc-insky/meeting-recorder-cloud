@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Sequence
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,7 @@ from cloud.contracts import (
     AuthContext,
     ConflictError,
     Embedding,
+    InvalidRequestError,
     ModelMetadata,
     NotFoundError,
     Segment,
@@ -541,6 +543,8 @@ def supplement(ctx: AuthContext, meeting_id: str) -> TaskView:
                 TranscriptVersion.owner_user_id == ctx.user_id,
                 TranscriptVersion.meeting_id == meeting.id,
                 TranscriptVersion.input_version == upload.input_version,
+                # A live draft saved from the browser is not a worker result.
+                TranscriptVersion.task_id.is_not(None),
             )
             .limit(1)
         )
@@ -573,6 +577,153 @@ def re_transcribe(ctx: AuthContext, meeting_id: str) -> TaskView:
     if latest is None:
         raise ConflictError("transcript_not_found")
     return enqueue_final(ctx, meeting.id, latest.input_version, force=True)
+
+
+# -- live transcript -------------------------------------------------------
+
+#: Marks a version saved from the browser's live recognition (no worker task).
+LIVE_TRANSCRIPT_WARNING = "live_transcript"
+LIVE_TEXT_MAX_CHARS = 1000
+LIVE_SEGMENTS_MAX = 5000
+LIVE_START_MAX_MS = 24 * 3600 * 1000
+
+
+class LiveSegmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_ms: int = Field(ge=0, le=LIVE_START_MAX_MS)
+    text: str = Field(max_length=LIVE_TEXT_MAX_CHARS * 4)
+
+    @field_validator("text")
+    @classmethod
+    def _trim(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) > LIVE_TEXT_MAX_CHARS:
+            raise ValueError("text too long")
+        return value
+
+
+class LiveTranscriptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input_version: int = Field(ge=0)
+    segments: list[LiveSegmentIn] = Field(min_length=1, max_length=LIVE_SEGMENTS_MAX)
+
+
+def save_live_transcript(
+    ctx: AuthContext, meeting_id: str, payload: LiveTranscriptRequest
+) -> TranscriptView:
+    """Persist the browser's finished live sentences as one transcript version.
+
+    There is no worker task behind this version, so ``task_id`` is NULL and the
+    ``live_transcript`` warning marks it. It is saved once per recorded input
+    and never over an existing version of that input, so it can neither replace
+    nor rewrite a worker transcript; a later worker publish still takes over the
+    meeting pointer.
+    """
+
+    db = ctx.require_db()
+    now = ctx.clock.now()
+    meeting = db.execute(
+        select(Meeting)
+        .where(Meeting.owner_user_id == ctx.user_id, Meeting.id == meeting_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if meeting is None or meeting.deleted_at is not None:
+        db.rollback()
+        raise NotFoundError("meeting_not_found")
+    upload = db.execute(
+        select(UploadSession)
+        .where(
+            UploadSession.owner_user_id == ctx.user_id,
+            UploadSession.meeting_id == meeting_id,
+            UploadSession.status == "sealed",
+            UploadSession.input_version == payload.input_version,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if upload is None:
+        db.rollback()
+        raise ConflictError("input_not_sealed")
+    existing = db.execute(
+        select(TranscriptVersion.id)
+        .where(
+            TranscriptVersion.owner_user_id == ctx.user_id,
+            TranscriptVersion.meeting_id == meeting_id,
+            TranscriptVersion.input_version == payload.input_version,
+        )
+        .limit(1)
+    ).first()
+    if existing is not None:
+        db.rollback()
+        raise ConflictError("transcript_already_exists")
+
+    kept = sorted(
+        (item for item in payload.segments if item.text),
+        key=lambda item: item.start_ms,
+    )
+    if not kept:
+        db.rollback()
+        raise InvalidRequestError("invalid_request")
+    version_id = str(uuid.uuid4())
+    segments = [
+        Segment(
+            id=str(uuid.uuid4()),
+            start_ms=item.start_ms,
+            # A sentence runs until the next one starts; the last has no known
+            # end, so it keeps a zero-length span instead of an invented one.
+            end_ms=kept[index + 1].start_ms if index + 1 < len(kept) else item.start_ms,
+            text=item.text,
+        )
+        for index, item in enumerate(kept)
+    ]
+    view = TranscriptView(
+        id=version_id,
+        meeting_id=meeting_id,
+        segments=segments,
+        speakers=[],
+        warnings=[LIVE_TRANSCRIPT_WARNING],
+        empty=False,
+        status="complete",
+    )
+    db.add(
+        TranscriptVersion(
+            owner_user_id=ctx.user_id,
+            id=version_id,
+            meeting_id=meeting_id,
+            task_id=None,
+            input_version=payload.input_version,
+            generation=meeting.generation,
+            payload=view.model_dump(mode="json"),
+            status=view.status,
+            empty=False,
+            warnings=list(view.warnings),
+            created_at=now,
+        )
+    )
+    db.flush()
+    for ordinal, segment in enumerate(segments):
+        db.add(
+            TranscriptSegment(
+                owner_user_id=ctx.user_id,
+                version_id=version_id,
+                id=segment.id,
+                ordinal=ordinal,
+                start_ms=segment.start_ms,
+                end_ms=segment.end_ms,
+                text=segment.text,
+                speaker_id=None,
+                track_id=None,
+            )
+        )
+    meeting.current_transcript_id = version_id
+    meeting.updated_at = now
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return view
 
 
 # -- routes ----------------------------------------------------------------
@@ -625,4 +776,21 @@ router.add_api_route(
     retranscribe_transcript,
     methods=["POST"],
     response_model=TaskView,
+)
+
+
+def save_live_transcript_route(
+    meeting_id: str,
+    payload: LiveTranscriptRequest,
+    ctx: AuthContext = Depends(require_csrf),
+) -> TranscriptView:
+    return save_live_transcript(ctx, meeting_id, payload)
+
+
+router.add_api_route(
+    "/meetings/{meeting_id}/transcripts/live",
+    save_live_transcript_route,
+    methods=["POST"],
+    response_model=TranscriptView,
+    status_code=201,
 )

@@ -943,6 +943,137 @@ class TranscriptsCase(CloudCase):
             refused.json()["error"], "transcript_already_exists"
         )
 
+    # -- live transcript persistence --------------------------------------
+
+    def post_live(
+        self, meeting_id: str, body: dict[str, Any], *, client: Any = None
+    ) -> Any:
+        client = client or self.a
+        return client.post(
+            f"/api/cloud/meetings/{meeting_id}/transcripts/live",
+            json=body,
+            headers=self.csrf_headers(client),
+        )
+
+    def test_live_transcript_is_saved_and_listed(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        # Deliberately out of order and padded: the server sorts and trims.
+        response = self.post_live(
+            meeting_id,
+            {
+                "input_version": input_version,
+                "segments": [
+                    {"start_ms": 2500, "text": "  第二句  "},
+                    {"start_ms": 0, "text": "第一句"},
+                    {"start_ms": 1200, "text": "   "},
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = response.json()
+        self.assertEqual([s["text"] for s in saved["segments"]], ["第一句", "第二句"])
+        self.assertEqual(saved["segments"][0]["start_ms"], 0)
+        self.assertEqual(saved["segments"][0]["end_ms"], 2500)
+        self.assertGreaterEqual(
+            saved["segments"][1]["end_ms"], saved["segments"][1]["start_ms"]
+        )
+        self.assertFalse(saved["empty"])
+        self.assertEqual(saved["status"], "complete")
+        self.assertEqual(saved["warnings"], ["live_transcript"])
+
+        current, versions = self.current_view(meeting_id)
+        self.assertEqual(current["id"], saved["id"])
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(
+            self.query_value(
+                "SELECT task_id FROM transcript_versions WHERE id = :id",
+                id=saved["id"],
+            ),
+            None,
+        )
+        meeting = self.a.get(f"/api/cloud/meetings/{meeting_id}").json()
+        self.assertEqual(meeting["current_transcript_id"], saved["id"])
+
+    def test_live_transcript_rejections_write_nothing(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        good = {"input_version": input_version, "segments": [{"start_ms": 0, "text": "你好"}]}
+
+        anonymous = self.anon.post(
+            f"/api/cloud/meetings/{meeting_id}/transcripts/live", json=good
+        )
+        self.assertEqual(anonymous.status_code, 401)
+        no_csrf = self.a.post(
+            f"/api/cloud/meetings/{meeting_id}/transcripts/live", json=good
+        )
+        self.assertEqual(no_csrf.status_code, 403)
+        foreign = self.post_live(meeting_id, good, client=self.b)
+        self.assertEqual(foreign.status_code, 404)
+        self.assertEqual(foreign.json()["error"], "meeting_not_found")
+        unsealed = self.post_live(
+            meeting_id, {**good, "input_version": input_version + 7}
+        )
+        self.assertEqual(unsealed.status_code, 409)
+        self.assertEqual(unsealed.json()["error"], "input_not_sealed")
+        for bad in (
+            {"input_version": input_version, "segments": []},
+            {"input_version": input_version, "segments": [{"start_ms": 0, "text": "  "}]},
+            {"input_version": input_version, "segments": [{"start_ms": -1, "text": "x"}]},
+            {"input_version": input_version, "segments": [{"start_ms": 0, "text": "x" * 5000}]},
+            {"input_version": input_version, "segments": [{"start_ms": 0, "text": "x", "extra": 1}]},
+        ):
+            refused = self.post_live(meeting_id, bad)
+            self.assertGreaterEqual(refused.status_code, 400, bad)
+            self.assertLess(refused.status_code, 500, bad)
+        self.assertEqual(self.query_count("transcript_versions"), 0)
+        self.assertEqual(self.query_count("transcript_segments"), 0)
+        self.assertIsNone(self.meeting_pointer(meeting_id))
+
+    def test_live_transcript_is_saved_once_per_input(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        body = {"input_version": input_version, "segments": [{"start_ms": 0, "text": "你好"}]}
+        self.assertEqual(self.post_live(meeting_id, body).status_code, 201)
+        again = self.post_live(
+            meeting_id,
+            {**body, "segments": [{"start_ms": 0, "text": "被篡改"}]},
+        )
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.json()["error"], "transcript_already_exists")
+        self.assertEqual(self.query_count("transcript_versions"), 1)
+        self.assertEqual(
+            self.query_value("SELECT text FROM transcript_segments LIMIT 1"), "你好"
+        )
+
+    def test_real_transcript_supersedes_live_transcript(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        body = {"input_version": input_version, "segments": [{"start_ms": 0, "text": "实时稿"}]}
+        live = self.post_live(meeting_id, body).json()
+        adapter = FakeAdapter(
+            meeting_id,
+            [{"track": "mic", "start_ms": 0, "end_ms": 2000, "text": "会后稿"}],
+        )
+        self.assertTrue(self.run_worker(adapter, meeting_id, input_version))
+        current, versions = self.current_view(meeting_id)
+        self.assertNotEqual(current["id"], live["id"])
+        self.assertEqual(current["segments"][0]["text"], "会后稿")
+        self.assertNotIn("live_transcript", current["warnings"])
+        self.assertEqual({v["id"] for v in versions}, {live["id"], current["id"]})
+
+    def test_live_transcript_never_replaces_a_real_one(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        adapter = FakeAdapter(
+            meeting_id,
+            [{"track": "mic", "start_ms": 0, "end_ms": 2000, "text": "会后稿"}],
+        )
+        self.assertTrue(self.run_worker(adapter, meeting_id, input_version))
+        before = self.meeting_pointer(meeting_id)
+        refused = self.post_live(
+            meeting_id,
+            {"input_version": input_version, "segments": [{"start_ms": 0, "text": "实时稿"}]},
+        )
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(self.meeting_pointer(meeting_id), before)
+        self.assertEqual(self.query_count("transcript_versions"), 1)
+
     def test_re_transcribe_requires_existing(self) -> None:
         meeting_id, input_version = self.sealed_media(duration_ms=3000)
         headers = self.csrf_headers(self.a)
