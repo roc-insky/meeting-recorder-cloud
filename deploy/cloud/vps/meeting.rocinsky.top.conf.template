@@ -1,12 +1,9 @@
 # nginx vhost for meeting.rocinsky.top.
 #
-# Install to /etc/nginx/sites-available/meeting.rocinsky.top, replace
-# __AUTH_EMAIL__ / __AUTH_SECRET__, symlink into sites-enabled, then reload.
-# The API binds 127.0.0.1:8300, so this file is the only external door.
-#
-# The exact authorize location performs HTTP Basic auth and injects the two
-# headers the proxy identity provider trusts. Every other API location clears
-# those headers so a client cannot forge them.
+# Install to /etc/nginx/sites-available/meeting.rocinsky.top, symlink into
+# sites-enabled, then reload. The API binds 127.0.0.1:8300, so this file is the
+# only external door. Login is handled by the application (username/password);
+# there is no nginx Basic realm or identity-header injection.
 
 server {
     listen 80;
@@ -46,20 +43,6 @@ server {
     add_header Permissions-Policy "camera=(), geolocation=(), microphone=(self)" always;
     add_header Cache-Control "no-cache" always;
 
-    location = /api/cloud/auth/proxy/authorize {
-        auth_basic "Meeting recorder";
-        auth_basic_user_file /etc/nginx/meeting.htpasswd;
-
-        proxy_pass http://127.0.0.1:8300;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Auth-Request-Email "__AUTH_EMAIL__";
-        proxy_set_header X-Auth-Request-Secret "__AUTH_SECRET__";
-    }
-
     location ~ ^/api/cloud/meetings/[^/]+/events/stream$ {
         proxy_pass http://127.0.0.1:8300;
         proxy_http_version 1.1;
@@ -67,8 +50,6 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Auth-Request-Email "";
-        proxy_set_header X-Auth-Request-Secret "";
         proxy_set_header Connection "";
         proxy_buffering off;
         proxy_cache off;
@@ -83,8 +64,6 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Auth-Request-Email "";
-        proxy_set_header X-Auth-Request-Secret "";
         proxy_request_buffering off;
     }
 

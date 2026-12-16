@@ -1,4 +1,4 @@
-# Meeting recorder on a VPS (proxy-authenticated, no Docker)
+# Meeting recorder on a VPS (application login, no Docker)
 
 This is the deployment actually used for `meeting.rocinsky.top`: the existing
 host nginx terminates TLS, static files come straight from `web/cloud`, and a
@@ -7,25 +7,28 @@ loopback-only systemd service serves the API.
 ## Shape
 
 ```
-browser --https--> nginx (443, Basic auth only on /api/cloud/auth/proxy/authorize)
+browser --https--> nginx (443)
                       |-- /            --> /opt/meeting-recorder/web/cloud
                       |-- /api/      --> 127.0.0.1:8300 (systemd, ubuntu)
-                      |-- authorize  --> injects X-Auth-Request-Email/Secret
 postgresql 16 (127.0.0.1:5432), local object store under /var/lib/meeting-recorder
 ```
 
-The provider is `proxy`: nginx validates one HTTP Basic credential and then
-overwrites both identity headers. The API cannot be reached from outside
-loopback, and every other `/api/` location clears those headers, so a client
-cannot choose an identity.
+The provider is `password`. Accounts are created by an administrator inside
+`/admin.html`; there is no public registration and no nginx Basic dialog. The
+API cannot be reached from outside loopback. Password login is throttled in the
+application database, so no extra nginx auth module or htpasswd file is needed.
+
+The first administrator is seeded at application startup from
+`CLOUD_ADMIN_USERNAME` and `CLOUD_ADMIN_PASSWORD_HASH`. The hash is a scrypt
+string, not a plaintext password. If the account already exists, startup leaves
+it (and its password) untouched.
 
 ## Files
 
 - `meeting-cloud.service` -> `/etc/systemd/system/meeting-cloud.service`
 - `cloud.env.example` -> `/etc/meeting-cloud/cloud.env` (root 0600)
 - `meeting.rocinsky.top.conf.template` -> `/etc/nginx/sites-available/meeting.rocinsky.top`
-  (replace `__AUTH_EMAIL__` / `__AUTH_SECRET__`, then symlink into sites-enabled)
-- htpasswd -> `/etc/nginx/meeting.htpasswd` (root 0640, group www-data)
+  (no placeholder replacement needed; symlink into sites-enabled)
 
 ## VPS gotchas
 
@@ -37,6 +40,8 @@ cannot choose an identity.
   local tar can otherwise be mode 0600 and nginx returns 403.
 - This host already defines `$connection_upgrade` in
   `conf.d/upgrade-map.conf`; do not add a second `map` block to the vhost.
+- The application process must run as the `ubuntu` account (it owns the object
+  store); the service already does this.
 
 ## First install
 
@@ -45,17 +50,29 @@ cannot choose an identity.
    sudo -u postgres createuser --pwprompt meeting_cloud
    sudo -u postgres createdb --owner meeting_cloud meeting_cloud
    cd /opt/meeting-recorder
-   sudo -u ubuntu env CLOUD_DATABASE_URL=... .venv/bin/alembic upgrade head
+   sudo -u ubuntu env CLOUD_DATABASE_URL=... .venv/bin/python -m alembic upgrade head
    ```
+   Use `python -m alembic`; the console script in some virtualenvs has a stale
+   shebang.
 2. Create `/var/lib/meeting-recorder/{objects,ephemeral,models}` owned by ubuntu.
 3. Put the pinned Python set in `/opt/meeting-recorder/.venv`:
    ```sh
    sudo -u ubuntu python3 -m venv .venv
    sudo -u ubuntu .venv/bin/pip install --requirement requirements-cloud.lock
    ```
-4. Issue the certificate, install the vhost, `nginx -t`, then reload.
-5. `systemctl enable --now meeting-cloud` and check
+4. Generate the first administrator's scrypt hash and put it in
+   `cloud.env` together with a username:
+   ```sh
+   sudo -u ubuntu /opt/meeting-recorder/.venv/bin/python -c \
+     "from cloud import passwords; print(passwords.hash_password('REPLACE_ME'))"
+   ```
+   Keep the plaintext only in the root-only credentials note; never in git or
+   the environment file.
+5. Issue the certificate, install the vhost, `nginx -t`, then reload.
+6. `systemctl enable --now meeting-cloud` and check
    `curl -fsS http://127.0.0.1:8300/api/cloud/health`.
+7. Sign in at `https://meeting.rocinsky.top/` as the administrator, open
+   `用户管理`, and create member accounts with initial passwords.
 
 ## What is intentionally not running
 
