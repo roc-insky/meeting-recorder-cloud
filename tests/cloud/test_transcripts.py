@@ -1028,20 +1028,29 @@ class TranscriptsCase(CloudCase):
         self.assertEqual(self.query_count("transcript_segments"), 0)
         self.assertIsNone(self.meeting_pointer(meeting_id))
 
-    def test_live_transcript_is_saved_once_per_input(self) -> None:
+    def test_live_transcript_resave_replaces_the_live_draft_in_place(self) -> None:
         meeting_id, input_version = self.sealed_media(duration_ms=3000)
         body = {"input_version": input_version, "segments": [{"start_ms": 0, "text": "你好"}]}
-        self.assertEqual(self.post_live(meeting_id, body).status_code, 201)
+        first = self.post_live(meeting_id, body)
+        self.assertEqual(first.status_code, 201)
         again = self.post_live(
             meeting_id,
-            {**body, "segments": [{"start_ms": 0, "text": "被篡改"}]},
+            {
+                **body,
+                "segments": [
+                    {"start_ms": 0, "text": "你好"},
+                    {"start_ms": 1500, "text": "收尾句"},
+                ],
+            },
         )
-        self.assertEqual(again.status_code, 409)
-        self.assertEqual(again.json()["error"], "transcript_already_exists")
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(again.json()["id"], first.json()["id"])
         self.assertEqual(self.query_count("transcript_versions"), 1)
-        self.assertEqual(
-            self.query_value("SELECT text FROM transcript_segments LIMIT 1"), "你好"
-        )
+        self.assertEqual(self.query_count("transcript_segments"), 2)
+        current, versions = self.current_view(meeting_id)
+        self.assertEqual([s["text"] for s in current["segments"]], ["你好", "收尾句"])
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(self.meeting_pointer(meeting_id), first.json()["id"])
 
     def test_real_transcript_supersedes_live_transcript(self) -> None:
         meeting_id, input_version = self.sealed_media(duration_ms=3000)

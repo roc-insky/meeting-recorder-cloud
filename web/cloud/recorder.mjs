@@ -213,6 +213,8 @@ export function mountRecorder(root, options = {}) {
   let livePartialLi = null;
   let liveFinalStartMs = -1; // 最近一条定稿的起点：更早的迟到草稿直接丢弃
   let liveFinals = []; // 本场已定稿的句子 {start_ms, text}：结束录音后随会议一起保存
+  let liveSavedCount = 0; // 已经成功存到云端的句子数；后面又多出句子才需要再存一次
+  let liveSaveFailure = ""; // 保存失败的说明：收尾阶段改写说明行时不能把它盖掉
 
   function setLivePartial(text, startMs) {
     if (!livePartialLi) {
@@ -383,7 +385,8 @@ export function mountRecorder(root, options = {}) {
       const done = await client.request(livePath + "/" + live.id + "/finish", { method: "POST" });
       addLiveText(done.texts);
       clearLivePartial();
-      note.textContent = "实时转写已结束（文字将随会议保存，之后在历史记录里可查看）。";
+      note.textContent =
+        liveSaveFailure || "实时转写已结束（文字将随会议保存，之后在历史记录里可查看）。";
     } catch (error) {
       note.textContent = "实时转写收尾失败：" + describeError(error);
     }
@@ -456,6 +459,8 @@ export function mountRecorder(root, options = {}) {
     clearLivePartial();
     liveFinalStartMs = -1;
     liveFinals = [];
+    liveSavedCount = 0;
+    liveSaveFailure = "";
     note.textContent = "";
     liveCard.hidden = !liveBox.checked;
     try {
@@ -573,9 +578,11 @@ export function mountRecorder(root, options = {}) {
   }
 
   // 录音时的实时转写定稿句：存成这场会议的一份文字稿，历史记录里点开仍能看到。
-  // 保存失败不影响音频与会后转写，只在状态条里如实提示。
+  // 封存后先存一次已听到的句子（不等实时转写收尾，收尾可能很慢甚至被刷新页面打断），
+  // 收尾又多出句子时再存一次；服务端对同一份录音的实时稿是原地覆盖。
+  // 保存失败不影响音频与会后转写，只在说明行里如实提示（收尾时不会被盖掉）。
   async function saveLiveTranscript(meetingId, inputVersion, finals) {
-    if (!finals.length) return false;
+    if (!finals.length || finals.length === liveSavedCount) return false;
     const base = "/api/cloud/meetings/" + encodeURIComponent(meetingId);
     try {
       await client.request(base + "/transcripts/live", {
@@ -586,16 +593,18 @@ export function mountRecorder(root, options = {}) {
       if (error && error.status === 401) return false;
       // 409：这份录音已经有文字稿（例如会后转写先到），不必再存。
       if (!error || error.status !== 409) {
-        // 状态条随后会换成“正在转写…”，失败提示放在不会被覆盖的说明行里。
-        note.textContent = "音频已保存，但实时转写文字没有保存：" + describeError(error);
+        liveSaveFailure = "音频已保存，但实时转写文字没有保存：" + describeError(error);
+        note.textContent = liveSaveFailure;
       }
       return false;
     }
+    liveSavedCount = finals.length;
+    liveSaveFailure = "";
     win.dispatchEvent(new win.CustomEvent("workbench:refresh"));
     return true;
   }
 
-  // 停止后：先保存实时转写文字，再入队会后转写并轮询；出稿就刷新中栏。
+  // 停止后：把收尾阶段多出的句子补存，再入队会后转写并轮询；出稿就刷新中栏。
   async function finishAfterSeal(meetingId, inputVersion, finals) {
     await saveLiveTranscript(meetingId, inputVersion, finals);
     await watchTranscript(meetingId, inputVersion);
@@ -661,9 +670,14 @@ export function mountRecorder(root, options = {}) {
     }
     // 封存成功时服务器已释放租约；仅在没封存成功时才主动释放，避免多余的 409。
     await cleanup(ctx, { release: !(result && result.seal) });
+    const sealed = result && result.seal;
+    // 先把已经听到的句子存下来，再等实时转写收尾：收尾最长可能要等一两分钟，
+    // 期间页面若被刷新，只存在内存里的句子就永远丢了。
+    if (sealed && sealed.status === "complete" && Number.isInteger(sealed.input_version)) {
+      await saveLiveTranscript(ctx.meetingId, sealed.input_version, liveFinals.slice());
+    }
     await finishLive(ctx.live);
     emitSnapshot(ctx);
-    const sealed = result && result.seal;
     if (failure) {
       setStatus("结束录音时出错：" + describeError(failure), "error");
     } else if (sealed) {
@@ -710,7 +724,8 @@ export function mountRecorder(root, options = {}) {
   });
 
   win.addEventListener("beforeunload", (event) => {
-    if (!current) return undefined;
+    // busy 覆盖整个开始/结束过程：结束录音后还在收尾转写、保存文字的这段时间离开页面也会丢内容。
+    if (!current && !busy) return undefined;
     event.preventDefault();
     event.returnValue = "";
     return "";

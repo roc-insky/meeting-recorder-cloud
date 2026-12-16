@@ -26,7 +26,7 @@ from typing import Sequence
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from cloud.audio import prepare_audio
@@ -616,10 +616,11 @@ def save_live_transcript(
     """Persist the browser's finished live sentences as one transcript version.
 
     There is no worker task behind this version, so ``task_id`` is NULL and the
-    ``live_transcript`` warning marks it. It is saved once per recorded input
-    and never over an existing version of that input, so it can neither replace
-    nor rewrite a worker transcript; a later worker publish still takes over the
-    meeting pointer.
+    ``live_transcript`` warning marks it. A recorded input has at most one live
+    draft: saving again replaces that draft's text in place (the browser saves
+    early, then once more with the tail sentences). It is never written over a
+    worker transcript of that input, so it can neither replace nor rewrite one;
+    a later worker publish still takes over the meeting pointer.
     """
 
     db = ctx.require_db()
@@ -645,18 +646,27 @@ def save_live_transcript(
     if upload is None:
         db.rollback()
         raise ConflictError("input_not_sealed")
-    existing = db.execute(
-        select(TranscriptVersion.id)
-        .where(
-            TranscriptVersion.owner_user_id == ctx.user_id,
-            TranscriptVersion.meeting_id == meeting_id,
-            TranscriptVersion.input_version == payload.input_version,
-        )
-        .limit(1)
-    ).first()
-    if existing is not None:
+    existing = list(
+        db.execute(
+            select(TranscriptVersion)
+            .where(
+                TranscriptVersion.owner_user_id == ctx.user_id,
+                TranscriptVersion.meeting_id == meeting_id,
+                TranscriptVersion.input_version == payload.input_version,
+            )
+            .with_for_update()
+        ).scalars()
+    )
+    # Only a previous live draft of this very input may be overwritten (the
+    # browser saves what it has heard so far, then the tail sentences); any
+    # worker transcript means the real text already exists.
+    if any(
+        item.task_id is not None or LIVE_TRANSCRIPT_WARNING not in (item.warnings or [])
+        for item in existing
+    ):
         db.rollback()
         raise ConflictError("transcript_already_exists")
+    draft = existing[0] if existing else None
 
     kept = sorted(
         (item for item in payload.segments if item.text),
@@ -665,7 +675,7 @@ def save_live_transcript(
     if not kept:
         db.rollback()
         raise InvalidRequestError("invalid_request")
-    version_id = str(uuid.uuid4())
+    version_id = draft.id if draft is not None else str(uuid.uuid4())
     segments = [
         Segment(
             id=str(uuid.uuid4()),
@@ -686,21 +696,31 @@ def save_live_transcript(
         empty=False,
         status="complete",
     )
-    db.add(
-        TranscriptVersion(
-            owner_user_id=ctx.user_id,
-            id=version_id,
-            meeting_id=meeting_id,
-            task_id=None,
-            input_version=payload.input_version,
-            generation=meeting.generation,
-            payload=view.model_dump(mode="json"),
-            status=view.status,
-            empty=False,
-            warnings=list(view.warnings),
-            created_at=now,
+    if draft is not None:
+        db.execute(
+            delete(TranscriptSegment).where(
+                TranscriptSegment.owner_user_id == ctx.user_id,
+                TranscriptSegment.version_id == version_id,
+            )
         )
-    )
+        draft.payload = view.model_dump(mode="json")
+        draft.created_at = now
+    else:
+        db.add(
+            TranscriptVersion(
+                owner_user_id=ctx.user_id,
+                id=version_id,
+                meeting_id=meeting_id,
+                task_id=None,
+                input_version=payload.input_version,
+                generation=meeting.generation,
+                payload=view.model_dump(mode="json"),
+                status=view.status,
+                empty=False,
+                warnings=list(view.warnings),
+                created_at=now,
+            )
+        )
     db.flush()
     for ordinal, segment in enumerate(segments):
         db.add(

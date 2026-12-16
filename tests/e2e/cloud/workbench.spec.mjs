@@ -1422,7 +1422,7 @@ test("transport spans the workbench outside the rail and reflects recording stat
 // mocks only the network, so what is asserted is the exact request the page
 // sends after the recording is sealed.
 async function mockRecordingBackend(page, options = {}) {
-  const calls = { liveSaves: [], taskFinal: 0, refreshes: 0 };
+  const calls = { liveSaves: [], taskFinal: 0, refreshes: 0, finishStarted: false };
   const json = (route, body, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   let finalDone = false;
@@ -1463,6 +1463,8 @@ async function mockRecordingBackend(page, options = {}) {
         ],
       });
     } else if (/\/live\/live-1\/finish$/.test(path)) {
+      calls.finishStarted = true;
+      if (options.holdFinish) await options.holdFinish;
       await json(route, { texts: [{ text: "收尾句", start_s: 6.5 }] });
     } else if (path === "/api/cloud/meetings/m-new/transcripts/live" && method === "POST") {
       const body = JSON.parse(request.postData() ?? "{}");
@@ -1526,8 +1528,8 @@ test("stopping a recording saves the finalized live sentences with the meeting",
 
   await recordOnce(page);
 
-  await expect.poll(() => calls.liveSaves.length).toBe(1);
-  expect(calls.liveSaves[0]).toEqual({
+  await expect.poll(() => calls.liveSaves.length).toBe(2);
+  expect(calls.liveSaves[1]).toEqual({
     input_version: 4,
     segments: [
       { start_ms: 1200, text: "第一句" },
@@ -1584,4 +1586,58 @@ test("a saved live transcript is labelled as a live draft, not a final transcrip
   await expect(page.getByTestId("transcript-segment").first()).toBeVisible();
   await expect(page.getByTestId("transcript-panel")).toContainText("实时稿");
   await expect(page.getByTestId("transcript-panel")).not.toContainText("最终稿");
+});
+
+
+test("live sentences are saved before the live session finishes, so a hung finish cannot lose them", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  let release;
+  const holdFinish = new Promise((resolve) => { release = resolve; });
+  const calls = await mockRecordingBackend(page, { holdFinish });
+  await openWorkbench(page);
+
+  await page.getByTestId("recorder-live").check();
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("结束录音");
+  await expect(page.getByTestId("recorder-live-item").first()).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId("recorder-toggle").click();
+
+  // finish is still hanging, yet the sentences heard so far are already on the server.
+  await expect.poll(() => calls.finishStarted).toBe(true);
+  await expect.poll(() => calls.liveSaves.length).toBe(1);
+  expect(calls.liveSaves[0].segments).toEqual([
+    { start_ms: 1200, text: "第一句" },
+    { start_ms: 3000, text: "第二句" },
+  ]);
+
+  // While the tail is still being collected, leaving the page must be guarded.
+  const prevented = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+
+  release();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("开始录音", { timeout: 20_000 });
+  await expect.poll(() => calls.liveSaves.length).toBe(2);
+  expect(calls.liveSaves[1].segments.map((item) => item.text)).toEqual(["第一句", "第二句", "收尾句"]);
+  await expect.poll(() => calls.taskFinal).toBe(1);
+});
+
+test("a live-save failure message survives the live session wrapping up", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  await mockRecordingBackend(page, { saveStatus: 500 });
+  await openWorkbench(page);
+  await recordOnce(page);
+  await page.waitForTimeout(1500);
+  await expect(page.getByTestId("recorder-live-note")).toContainText("实时转写文字没有保存");
 });
