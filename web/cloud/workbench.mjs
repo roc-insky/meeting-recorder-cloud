@@ -1089,6 +1089,15 @@ function buildAnnotationsPanel(doc, state) {
   return details;
 }
 
+// 会后（worker）转写稿：没有 live_transcript 警告且有内容。录音进行中不算，
+// 因为这时实时卡片是唯一的实时文字出口。
+function hasFinalTranscript(state) {
+  if (normalizeRecording(state.recording).active) return false;
+  const transcript = state.transcript;
+  if (!transcript || !Array.isArray(transcript.segments) || transcript.segments.length === 0) return false;
+  return !(Array.isArray(transcript.warnings) && transcript.warnings.includes("live_transcript"));
+}
+
 function buildBanner(doc, state) {
   const recording = normalizeRecording(state.recording);
   const viewedId = state.meeting ? state.meeting.id : null;
@@ -1156,7 +1165,9 @@ export function renderWorkbench(root, state) {
   const banner = buildBanner(doc, settings);
   if (banner) workbench.append(banner);
   const transcript = buildTranscriptPanel(doc, settings);
-  if (livePanel) transcript.prepend(livePanel);
+  // 会后校正稿出来后，中栏只留音频下方这份完整对话；实时转写卡片仅在录音中、
+  // 或还没有会后稿（含只有实时稿）时显示，避免实时原稿与校正稿并存。
+  if (livePanel && !hasFinalTranscript(settings)) transcript.prepend(livePanel);
   main.append(transcript);
   grid.append(rail, main, buildAnnotationsPanel(doc, settings));
   workbench.append(grid);
@@ -1538,10 +1549,6 @@ export function mountWorkbench(root, options) {
     for (const button of segmentButtons) {
       button.addEventListener("click", () => seek(button.dataset.startMs));
     }
-    const annotationButtons = root.querySelectorAll('[data-testid="annotation-seek"]');
-    for (const button of annotationButtons) {
-      button.addEventListener("click", () => seek(button.dataset.offsetMs));
-    }
     const marks = root.querySelectorAll('[data-testid="segment-mark"]');
     for (const mark of marks) {
       mark.addEventListener("click", (event) => {
@@ -1549,16 +1556,21 @@ export function mountWorkbench(root, options) {
         focusAnnotation(mark.dataset.annotationId);
       });
     }
-    const annotationItems = root.querySelectorAll('[data-testid="annotation-item"]');
-    for (const item of annotationItems) {
-      item.addEventListener("click", (event) => {
-        const target = event.target;
-        if (target && typeof target.closest === "function" && target.closest('[data-testid="annotation-seek"]')) {
-          return;
-        }
-        locateSegment(item.dataset.offsetMs);
-      });
+  }
+
+  // 右栏标注的点击走 root 上的委托：保存后新插入的条目（insertAnnotation）
+  // 不会经过 wire()，逐个绑定会让它们点了没反应。
+  function onAnnotationClick(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== "function") return;
+    const item = target.closest('[data-testid="annotation-item"]');
+    if (!item || !root.contains(item)) return;
+    const seekButton = target.closest('[data-testid="annotation-seek"]');
+    if (seekButton) {
+      seek(seekButton.dataset.offsetMs);
+      return;
     }
+    locateSegment(item.dataset.offsetMs);
   }
 
   function applyLiveOffset(startMs, item) {
@@ -2039,6 +2051,7 @@ export function mountWorkbench(root, options) {
   win.addEventListener("workbench:refresh", onRefresh);
   win.addEventListener("resize", applyWideDetails);
   root.addEventListener("click", onLiveItemClick);
+  root.addEventListener("click", onAnnotationClick);
 
   void load({
     meetingId: typeof settings.initialMeetingId === "string" ? settings.initialMeetingId : null,
@@ -2057,6 +2070,7 @@ export function mountWorkbench(root, options) {
       win.removeEventListener("workbench:refresh", onRefresh);
       win.removeEventListener("resize", applyWideDetails);
       root.removeEventListener("click", onLiveItemClick);
+      root.removeEventListener("click", onAnnotationClick);
       dialogHandlers();
       try {
         if (dialog && dialog.open) dialog.close();

@@ -677,7 +677,7 @@ test("a finalized live line keeps its text inside the clickable button", async (
 });
 
 test("a finalized live line lays out time and text side by side, not as a one-column strip", async ({ page }) => {
-  await mockApi(page);
+  await mockApi(page, { transcripts: { m1: [makeTranscript({ id: "t2", status: "complete", warnings: ["live_transcript"], speakers: [] })], m2: [] } });
   await openWorkbench(page);
   const long = "在书里我也给出了找到自己的安全区的可行建议，怎么找到AI时代的经贷完怎么搞副业怎么";
   const box = await page.evaluate(async (text) => {
@@ -695,8 +695,28 @@ test("a finalized live line lays out time and text side by side, not as a one-co
   expect(box.bodyHeight).toBeLessThan(120);
 });
 
-test("clicking a live transcript line fills the annotation offset without seeking audio", async ({ page }) => {
+test("the live transcript card is gone once the post-meeting transcript exists, but stays for a live draft", async ({ page }) => {
   await mockApi(page);
+  await openWorkbench(page);
+  await expect(page.getByTestId("transcript-segment").first()).toBeVisible();
+  await expect(page.getByTestId("recorder-live-card")).toHaveCount(0);
+  // 校正稿就在音频下方：音频条之后紧跟文字稿区域。
+  const order = await page.evaluate(() => {
+    const audio = document.querySelector('[data-testid="audio-player"]');
+    const scroll = document.querySelector('[data-testid="transcript-scroll"]');
+    return Boolean(audio.compareDocumentPosition(scroll) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(order).toBe(true);
+});
+
+test("a live draft keeps the live transcript card on top of the middle column", async ({ page }) => {
+  await mockApi(page, { transcripts: { m1: [makeTranscript({ id: "t2", status: "complete", warnings: ["live_transcript"], speakers: [] })], m2: [] } });
+  await openWorkbench(page);
+  await expect(page.getByTestId("recorder-live-card")).toHaveCount(1);
+});
+
+test("clicking a live transcript line fills the annotation offset without seeking audio", async ({ page }) => {
+  await mockApi(page, { transcripts: { m1: [makeTranscript({ id: "t2", status: "complete", warnings: ["live_transcript"], speakers: [] })], m2: [] } });
   await openWorkbench(page);
   await expect(page.getByTestId("annotation-offset")).toBeVisible();
 
@@ -944,6 +964,32 @@ test("clicking an annotation scrolls the transcript to its segment without seeki
   expect(audioAfter.requested).toBe(audioBefore.requested);
   expect(audioAfter.current).toBe(audioBefore.current);
   await expect(page.getByTestId("annotation-offset")).toHaveValue(offsetBefore);
+});
+
+test("a just-saved annotation also locates its transcript segment on click", async ({ page }) => {
+  const segments = Array.from({ length: 14 }, (_, index) => ({
+    id: "s" + index,
+    start_ms: index * 2000,
+    end_ms: (index + 1) * 2000,
+    text: "第 " + (index + 1) + " 段内容：这是一段足够长的文字，用来把文字稿撑高并验证滚动定位。",
+    speaker_id: index % 2 === 0 ? "spk1" : "spk2",
+    track_id: "mic",
+  }));
+  await mockApi(page, { transcripts: { m1: [makeTranscript({ segments })] } });
+  await openWorkbench(page);
+
+  await page.getByTestId("annotation-kind").selectOption("note");
+  await page.getByTestId("annotation-offset").fill("21000");
+  await page.getByTestId("annotation-text").fill("刚保存的标注");
+  await page.getByTestId("annotation-save").click();
+  await expect(page.getByTestId("annotation-status")).toHaveText("标注已保存");
+
+  await page.getByTestId("annotation-item").filter({ hasText: "刚保存的标注" }).click();
+  await expect(page.locator('[data-testid="transcript-segment"][data-start-ms="20000"]')).toHaveClass(/is-located/);
+
+  // The jump button inside the fresh item must seek the audio as well.
+  await page.getByTestId("annotation-item").filter({ hasText: "刚保存的标注" }).getByTestId("annotation-seek").click();
+  await expect(page.getByTestId("audio-player")).toHaveAttribute("data-requested-offset-ms", "21000");
 });
 
 test("switching meetings clears the located highlight and returns to latest", async ({ page }) => {
