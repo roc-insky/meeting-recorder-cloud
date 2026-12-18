@@ -3284,6 +3284,18 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.recorder-live-body {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.recorder-live-speaker {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .recorder-live-text {
   min-width: 0;
   font-size: 13px;

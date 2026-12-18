@@ -21,6 +21,7 @@ last served.
 from __future__ import annotations
 
 import secrets
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -80,6 +81,23 @@ _CANDIDATE_SQL = text(
 class EnqueueFinalRequest(BaseModel):
     input_version: int = Field(ge=0)
     force: bool = False
+
+
+#: Same ordering, restricted to the given task kinds (an in-process runner
+#: that only knows how to run voiceprint tasks must never lease a transcript).
+_CANDIDATE_KINDS_SQL = text(
+    "WITH ranked AS ("
+    " SELECT t.id, t.created_at,"
+    " row_number() OVER (PARTITION BY t.owner_user_id"
+    " ORDER BY t.created_at ASC, t.id ASC) AS rn,"
+    " COALESCE((SELECT MAX(p.lease_acquired_at) FROM processing_tasks p"
+    " WHERE p.owner_user_id = t.owner_user_id),"
+    " '-infinity'::timestamptz) AS served_at"
+    " FROM processing_tasks t"
+    " WHERE t.status = 'waiting' AND t.kind = ANY(:kinds)"
+    ") SELECT id FROM ranked WHERE rn = 1"
+    " ORDER BY served_at ASC, created_at ASC, id ASC"
+)
 
 
 def _view(task: ProcessingTask) -> TaskView:
@@ -261,7 +279,12 @@ def enqueue_final(
 
 
 def claim_task(
-    worker_id: str, now: datetime, *, db: Session, settings: Settings
+    worker_id: str,
+    now: datetime,
+    *,
+    db: Session,
+    settings: Settings,
+    kinds: Sequence[str] | None = None,
 ) -> ClaimedTask | None:
     """Lease the oldest waiting task of the least recently served owner.
 
@@ -331,7 +354,13 @@ def claim_task(
         )
     db.commit()
 
-    candidates = [row[0] for row in db.execute(_CANDIDATE_SQL).all()]
+    if kinds is None:
+        candidates = [row[0] for row in db.execute(_CANDIDATE_SQL).all()]
+    else:
+        candidates = [
+            row[0]
+            for row in db.execute(_CANDIDATE_KINDS_SQL, {"kinds": list(kinds)}).all()
+        ]
     for task_id in candidates:
         task = db.execute(
             select(ProcessingTask)

@@ -121,3 +121,102 @@ class LiveRouterCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveSpeakerCase(unittest.TestCase):
+    """Production live sessions label who is speaking, when a voiceprint engine exists."""
+
+    def _service(self, **extra):
+        settings = types.SimpleNamespace(
+            live_model="small",
+            live_partial_model="",
+            live_speakers=extra.pop("live_speakers", True),
+            voiceprint_high_threshold=None,
+            voiceprint_low_threshold=None,
+        )
+        with mock.patch("cloud.live_asr.FasterWhisperTranscriber"):
+            return LiveService(settings, **extra)
+
+    def test_collector_adds_speaker_to_final_items_only(self) -> None:
+        import numpy as np
+
+        from cloud.live_asr import _Collector
+        from live_speakers import SpeakerTracker
+
+        table = {1.0: [1.0, 0.0], 2.0: [0.0, 1.0]}
+        tracker = SpeakerTracker(lambda s: table[float(s[0])])
+        collector = _Collector(tracker)
+        collector.write_audio(0.0, "你好", np.full(32000, 1.0, dtype=np.float32))
+        collector.write_audio(3.0, "好的", np.full(32000, 2.0, dtype=np.float32))
+        collector.write_partial(5.0, "半句")
+        items = collector.drain()
+        self.assertEqual(
+            [i.get("speaker_label") for i in items], ["发言人A", "发言人B", None]
+        )
+        self.assertEqual(items[0]["speaker_id"], "live-1")
+        self.assertFalse(items[0]["speaker_suspect"])
+
+    def test_collector_without_tracker_stays_plain(self) -> None:
+        import numpy as np
+
+        from cloud.live_asr import _Collector
+
+        collector = _Collector()
+        collector.write_audio(0.0, "你好", np.zeros(16000, dtype=np.float32))
+        self.assertEqual(
+            collector.drain(), [{"start_s": 0.0, "text": "你好", "partial": False}]
+        )
+
+    def test_sherpa_embedder_is_lazy_and_reports_metadata(self) -> None:
+        from cloud.live_asr import SherpaSpeakerEmbedder
+
+        embedder = SherpaSpeakerEmbedder(
+            types.SimpleNamespace(model_cache_dir="/nonexistent")
+        )
+        # Nothing is imported or downloaded until load().
+        self.assertFalse(embedder.loaded)
+
+    def test_service_builds_a_tracker_per_session_from_the_engine(self) -> None:
+        engine = mock.Mock()
+        engine.embed.return_value = [1.0, 0.0]
+        engine.loaded = True
+        service = self._service(speaker_engine=engine)
+        tracker = service.new_tracker(profiles=[("张三", [1.0, 0.0])])
+        self.assertIsNotNone(tracker)
+        import numpy as np
+
+        got = tracker.identify(np.zeros(32000, dtype=np.float32))
+        self.assertEqual(got["speaker_label"], "张三")
+
+    def test_no_tracker_when_disabled_or_engine_unavailable(self) -> None:
+        self.assertIsNone(self._service(live_speakers=False).new_tracker())
+        engine = mock.Mock()
+        engine.loaded = False
+        self.assertIsNone(self._service(speaker_engine=engine).new_tracker())
+
+
+class VoiceprintRunnerWiringCase(unittest.TestCase):
+    def _service(self, **settings):
+        base = dict(
+            live_model="small",
+            live_partial_model="",
+            live_speakers=True,
+            voiceprint_key="k",
+            voiceprint_high_threshold=None,
+            voiceprint_low_threshold=None,
+        )
+        base.update(settings)
+        with mock.patch("cloud.live_asr.FasterWhisperTranscriber"):
+            return LiveService(types.SimpleNamespace(**base), speaker_engine=mock.Mock())
+
+    def test_runner_is_built_when_speakers_and_key_are_configured(self) -> None:
+        runner = self._service().make_voiceprint_runner(object(), object())
+        self.assertIsNotNone(runner)
+
+    def test_no_runner_without_a_voiceprint_key_or_with_speakers_off(self) -> None:
+        self.assertIsNone(
+            self._service(voiceprint_key=None).make_voiceprint_runner(object(), object())
+        )
+        self.assertIsNone(
+            self._service(live_speakers=False).make_voiceprint_runner(object(), object())
+        )

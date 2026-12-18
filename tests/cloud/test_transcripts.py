@@ -994,6 +994,69 @@ class TranscriptsCase(CloudCase):
         meeting = self.a.get(f"/api/cloud/meetings/{meeting_id}").json()
         self.assertEqual(meeting["current_transcript_id"], saved["id"])
 
+    def test_live_transcript_keeps_speakers(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        body = {
+            "input_version": input_version,
+            "segments": [
+                {"start_ms": 0, "text": "你好", "speaker_key": "live-0", "speaker_label": "发言人A"},
+                {"start_ms": 1000, "text": "好的", "speaker_key": "live-1", "speaker_label": "发言人B"},
+                {
+                    "start_ms": 2000,
+                    "text": "再说",
+                    "speaker_key": "live-0",
+                    "speaker_label": "发言人A",
+                },
+                {"start_ms": 2500, "text": "无人", "speaker_key": "live-2", "speaker_label": "张三", "speaker_suspect": True},
+            ],
+        }
+        response = self.post_live(meeting_id, body)
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = response.json()
+        ids = [s["speaker_id"] for s in saved["segments"]]
+        self.assertEqual(ids[0], ids[2])
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertTrue(all(ids))
+        self.assertEqual(
+            [(s["label"], s["suspect"]) for s in saved["speakers"]],
+            [("发言人A", False), ("发言人B", False), ("张三", True)],
+        )
+        current, _ = self.current_view(meeting_id)
+        self.assertEqual(
+            [s["speaker_id"] for s in current["segments"]], ids
+        )
+        self.assertEqual(
+            [s["label"] for s in current["speakers"]],
+            ["发言人A", "发言人B", "张三"],
+        )
+        # Saving again replaces the draft's speakers instead of piling up.
+        body["segments"] = body["segments"][:2]
+        again = self.post_live(meeting_id, body)
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(len(again.json()["speakers"]), 2)
+        self.assertEqual(self.query_count("transcript_speakers"), 2)
+        self.assertEqual(self.query_count("meeting_speakers"), 2)
+
+    def test_live_transcript_speaker_fields_are_optional_and_validated(self) -> None:
+        meeting_id, input_version = self.sealed_media(duration_ms=3000)
+        bad = self.post_live(
+            meeting_id,
+            {
+                "input_version": input_version,
+                "segments": [
+                    {"start_ms": 0, "text": "你好", "speaker_label": "x" * 500, "speaker_key": "k"}
+                ],
+            },
+        )
+        self.assertEqual(bad.status_code, 422, bad.text)
+        plain = self.post_live(
+            meeting_id,
+            {"input_version": input_version, "segments": [{"start_ms": 0, "text": "你好"}]},
+        )
+        self.assertEqual(plain.status_code, 201, plain.text)
+        self.assertEqual(plain.json()["speakers"], [])
+        self.assertIsNone(plain.json()["segments"][0]["speaker_id"])
+
     def test_live_transcript_rejections_write_nothing(self) -> None:
         meeting_id, input_version = self.sealed_media(duration_ms=3000)
         good = {"input_version": input_version, "segments": [{"start_ms": 0, "text": "你好"}]}

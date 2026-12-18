@@ -586,6 +586,7 @@ LIVE_TRANSCRIPT_WARNING = "live_transcript"
 LIVE_TEXT_MAX_CHARS = 1000
 LIVE_SEGMENTS_MAX = 5000
 LIVE_START_MAX_MS = 24 * 3600 * 1000
+LIVE_SPEAKERS_MAX = 100
 
 
 class LiveSegmentIn(BaseModel):
@@ -593,6 +594,11 @@ class LiveSegmentIn(BaseModel):
 
     start_ms: int = Field(ge=0, le=LIVE_START_MAX_MS)
     text: str = Field(max_length=LIVE_TEXT_MAX_CHARS * 4)
+    # Who said it, as the browser's live recognition heard it.  ``speaker_key``
+    # is only meaningful inside this one request; the server mints real ids.
+    speaker_key: str | None = Field(default=None, min_length=1, max_length=64)
+    speaker_label: str | None = Field(default=None, min_length=1, max_length=200)
+    speaker_suspect: bool = False
 
     @field_validator("text")
     @classmethod
@@ -676,6 +682,28 @@ def save_live_transcript(
         db.rollback()
         raise InvalidRequestError("invalid_request")
     version_id = draft.id if draft is not None else str(uuid.uuid4())
+    # One identity per speaker key, in order of first appearance.
+    speakers: list[Speaker] = []
+    speaker_ids: dict[str, str] = {}
+    for item in kept:
+        if item.speaker_key is None or item.speaker_label is None:
+            continue
+        if item.speaker_key not in speaker_ids:
+            if len(speaker_ids) >= LIVE_SPEAKERS_MAX:
+                db.rollback()
+                raise InvalidRequestError("invalid_request")
+            speaker_ids[item.speaker_key] = str(uuid.uuid4())
+            speakers.append(
+                Speaker(
+                    id=speaker_ids[item.speaker_key],
+                    label=item.speaker_label,
+                    suspect=item.speaker_suspect,
+                )
+            )
+        elif item.speaker_suspect:
+            for speaker in speakers:
+                if speaker.id == speaker_ids[item.speaker_key]:
+                    speaker.suspect = True
     segments = [
         Segment(
             id=str(uuid.uuid4()),
@@ -684,6 +712,11 @@ def save_live_transcript(
             # end, so it keeps a zero-length span instead of an invented one.
             end_ms=kept[index + 1].start_ms if index + 1 < len(kept) else item.start_ms,
             text=item.text,
+            speaker_id=(
+                speaker_ids.get(item.speaker_key)
+                if item.speaker_key is not None and item.speaker_label is not None
+                else None
+            ),
         )
         for index, item in enumerate(kept)
     ]
@@ -691,7 +724,7 @@ def save_live_transcript(
         id=version_id,
         meeting_id=meeting_id,
         segments=segments,
-        speakers=[],
+        speakers=speakers,
         warnings=[LIVE_TRANSCRIPT_WARNING],
         empty=False,
         status="complete",
@@ -703,6 +736,31 @@ def save_live_transcript(
                 TranscriptSegment.version_id == version_id,
             )
         )
+        # The previous draft's speakers were minted by an earlier save of this
+        # same draft; drop them so repeated saves do not pile up identities.
+        old_speaker_ids = list(
+            db.execute(
+                select(TranscriptSpeaker.speaker_id).where(
+                    TranscriptSpeaker.owner_user_id == ctx.user_id,
+                    TranscriptSpeaker.version_id == version_id,
+                )
+            ).scalars()
+        )
+        if old_speaker_ids:
+            db.execute(
+                delete(TranscriptSpeaker).where(
+                    TranscriptSpeaker.owner_user_id == ctx.user_id,
+                    TranscriptSpeaker.version_id == version_id,
+                )
+            )
+            db.execute(
+                delete(MeetingSpeaker).where(
+                    MeetingSpeaker.owner_user_id == ctx.user_id,
+                    MeetingSpeaker.meeting_id == meeting_id,
+                    MeetingSpeaker.id.in_(old_speaker_ids),
+                    MeetingSpeaker.embedding.is_(None),
+                )
+            )
         draft.payload = view.model_dump(mode="json")
         draft.created_at = now
     else:
@@ -722,6 +780,28 @@ def save_live_transcript(
             )
         )
     db.flush()
+    for speaker in speakers:
+        db.add(
+            MeetingSpeaker(
+                owner_user_id=ctx.user_id,
+                id=speaker.id,
+                meeting_id=meeting_id,
+                label=speaker.label,
+            )
+        )
+    db.flush()
+    for speaker in speakers:
+        db.add(
+            TranscriptSpeaker(
+                owner_user_id=ctx.user_id,
+                version_id=version_id,
+                speaker_id=speaker.id,
+                meeting_id=meeting_id,
+                label=speaker.label,
+                suspect=speaker.suspect,
+            )
+        )
+    db.flush()
     for ordinal, segment in enumerate(segments):
         db.add(
             TranscriptSegment(
@@ -732,7 +812,7 @@ def save_live_transcript(
                 start_ms=segment.start_ms,
                 end_ms=segment.end_ms,
                 text=segment.text,
-                speaker_id=None,
+                speaker_id=segment.speaker_id,
                 track_id=None,
             )
         )

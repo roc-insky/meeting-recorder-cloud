@@ -233,8 +233,26 @@ def create_app(settings: Settings, dependencies: dict[str, Any] | None = None) -
         audit_store = privacy.MemoryTombstoneStore()
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(application: FastAPI):
+        # Production has no background worker, so voiceprint enrolment runs in
+        # this process on the speaker model live transcription already uses.
+        runner = None
+        maker = getattr(
+            getattr(application.state, "live_service", None),
+            "make_voiceprint_runner",
+            None,
+        )
+        if callable(maker):
+            try:
+                runner = maker(session_factory, object_store)
+                if runner is not None:
+                    runner.start()
+            except Exception:  # noqa: BLE001 - optional feature must not stop the API
+                _LOG.exception("voiceprint runner could not start")
+                runner = None
         yield
+        if runner is not None:
+            runner.stop()
         if owns_engine:
             engine.dispose()
 

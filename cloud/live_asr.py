@@ -120,25 +120,136 @@ class FasterWhisperTranscriber:
         return out
 
 
-class _Collector:
-    """Per-session text queue; only the newest partial draft is kept."""
+class SherpaSpeakerEmbedder:
+    """Lazy 3D-Speaker ERes2Net voiceprint engine (sherpa-onnx, CPU).
 
-    def __init__(self) -> None:
+    Same model and 512-d output as the worker-side voiceprint enrolment, so a
+    registered voiceprint can be compared with a live sentence. Nothing is
+    imported, downloaded or loaded until :meth:`load`; a missing wheel or model
+    only turns speaker labels off, never the live text.
+    """
+
+    MODEL_ID = "3dspeaker-eres2net-large-sv-zh-cn-16k"
+    DIMENSION = 512
+
+    def __init__(self, settings: Any) -> None:
+        self._settings = settings
+        self._lock = threading.Lock()
+        self._extractor: Any = None
+        self._weights_sha256: str | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self._extractor is not None
+
+    @property
+    def metadata(self) -> Any:
+        """Model identity, field for field what the enrolment side records."""
+
+        from cloud.contracts import ModelMetadata
+
+        if self._weights_sha256 is None:
+            raise RuntimeError("speaker model not loaded")
+        return ModelMetadata(
+            model_id=self.MODEL_ID,
+            model_version="1",
+            weights_sha256=self._weights_sha256,
+            dimension=self.DIMENSION,
+            sample_rate=SAMPLE_RATE,
+            preprocess_version="dev-ffmpeg-16k-mono-vad-3s-chunks",
+            normalization_version="l2-mean",
+            calibration_version="none",
+        )
+
+    def load(self) -> None:
+        with self._lock:
+            if self._extractor is not None:
+                return
+            import hashlib
+
+            import diarize
+            import sherpa_onnx
+
+            cache = (
+                Path(self._settings.model_cache_dir)
+                if getattr(self._settings, "model_cache_dir", None)
+                else diarize.MODEL_DIR
+            )
+            path = cache / diarize.EMBEDDING_FILE
+            if not path.exists() or path.stat().st_size == 0:
+                cache.mkdir(parents=True, exist_ok=True)
+                diarize._fetch_embedding(path, diarize._default_download)
+            digest = hashlib.sha256()
+            with open(path, "rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+            config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                model=str(path), num_threads=1
+            )
+            if not config.validate():
+                raise RuntimeError("speaker embedding model is unusable")
+            self._weights_sha256 = digest.hexdigest()
+            self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+
+    def embed(self, samples: Any) -> list[float]:
+        """Voiceprint of one float32 [-1, 1] sentence, as a plain list."""
+
+        import numpy as np
+
+        if self._extractor is None:
+            raise RuntimeError("speaker model not loaded")
+        audio = np.asarray(samples, dtype=np.float32)
+        with self._lock:
+            stream = self._extractor.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, audio)
+            stream.input_finished()
+            if not self._extractor.is_ready(stream):
+                raise ValueError("audio too short for a voiceprint")
+            return [float(v) for v in self._extractor.compute(stream)]
+
+
+class _Collector:
+    """Per-session text queue; only the newest partial draft is kept.
+
+    With a speaker tracker, finalized sentences also carry ``speaker_id``,
+    ``speaker_label`` and ``speaker_suspect``; any failure leaves plain text.
+    """
+
+    def __init__(self, tracker: Any = None) -> None:
         self._lock = threading.Lock()
         self._items: list[dict[str, Any]] = []
+        self._tracker = tracker
 
     def write(self, start_s: float, text: str) -> None:
         self._append(start_s, text, partial=False)
 
+    def write_audio(self, start_s: float, text: str, samples: Any) -> None:
+        speaker = None
+        if self._tracker is not None:
+            try:
+                speaker = self._tracker.identify(samples)
+            except Exception:  # noqa: BLE001 - a voiceprint fault must not lose text
+                speaker = None
+        self._append(start_s, text, partial=False, speaker=speaker)
+
     def write_partial(self, start_s: float, text: str) -> None:
         self._append(start_s, text, partial=True)
 
-    def _append(self, start_s: float, text: str, *, partial: bool) -> None:
-        item = {
+    def _append(
+        self,
+        start_s: float,
+        text: str,
+        *,
+        partial: bool,
+        speaker: dict[str, Any] | None = None,
+    ) -> None:
+        item: dict[str, Any] = {
             "start_s": round(float(start_s), 2),
             "text": text,
             "partial": partial,
         }
+        if speaker:
+            item.update(speaker)
         with self._lock:
             if partial:
                 self._items = [old for old in self._items if not old.get("partial")]
@@ -159,11 +270,12 @@ class _LiveSession:
         vad_factory: Any,
         transcribe_fn: Any,
         partial_transcribe_fn: Any | None = None,
+        tracker: Any = None,
     ) -> None:
         import live
 
         self.owner = owner
-        self.collector = _Collector()
+        self.collector = _Collector(tracker)
         self.lock = threading.Lock()
         self.finished = False
         self.created = time.time()
@@ -186,8 +298,14 @@ class LiveService:
 
     path = ROUTER_PREFIX
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: Any, *, speaker_engine: Any = None) -> None:
         self.settings = settings
+        self._speakers_enabled = bool(getattr(settings, "live_speakers", True))
+        self._speaker_engine = (
+            speaker_engine
+            if speaker_engine is not None or not self._speakers_enabled
+            else SherpaSpeakerEmbedder(settings)
+        )
         self._state = "idle"
         self._error: str | None = None
         self._warm_lock = threading.Lock()
@@ -224,6 +342,7 @@ class LiveService:
                 self._engine.load()
                 if self._partial_engine is not self._engine:
                     self._partial_engine.load()
+                self._warm_speakers()
             except Exception:  # noqa: BLE001 - feature must not break the API
                 _LOG.exception("live transcription warm-up failed")
                 self._state = "failed"
@@ -235,6 +354,76 @@ class LiveService:
         threading.Thread(
             target=run, name="cloud-live-warmup", daemon=True
         ).start()
+
+    def _warm_speakers(self) -> None:
+        """Load the voiceprint model; failing only costs the speaker labels."""
+
+        engine = self._speaker_engine
+        if engine is None or not self._speakers_enabled:
+            return
+        try:
+            engine.load()
+        except Exception:  # noqa: BLE001 - live text works without speakers
+            _LOG.exception("live speaker model unavailable; speakers disabled")
+
+    def make_voiceprint_runner(
+        self, session_factory: Any, objects: Any
+    ) -> Any:
+        """In-process voiceprint enrolment sharing this service's speaker model.
+
+        None when speaker labels are off or no voiceprint key is configured
+        (enrolment could not encrypt the sample anyway).
+        """
+
+        if (
+            self._speaker_engine is None
+            or not self._speakers_enabled
+            or not getattr(self.settings, "voiceprint_key", None)
+        ):
+            return None
+        from cloud.voiceprint_runner import VoiceprintRunner
+
+        return VoiceprintRunner(
+            self.settings, session_factory, objects, self._speaker_engine
+        )
+
+    def load_profiles(self, ctx: Any) -> list[tuple[str, list[float]]]:
+        """The caller's registered voiceprints that this engine can compare."""
+
+        engine = self._speaker_engine
+        if engine is None or not getattr(engine, "loaded", False):
+            return []
+        try:
+            from cloud import voiceprints
+
+            return [
+                (item.name, list(item.embedding.vector))
+                for item in voiceprints.load_compatible_profiles(ctx, engine.metadata)
+            ]
+        except Exception:  # noqa: BLE001 - no profiles just means letter labels
+            _LOG.exception("could not load voiceprint profiles for live speakers")
+            return []
+
+    def new_tracker(
+        self, profiles: Any = ()
+    ) -> Any:
+        """A per-session speaker tracker, or None when speakers are unavailable."""
+
+        engine = self._speaker_engine
+        if engine is None or not self._speakers_enabled:
+            return None
+        if not getattr(engine, "loaded", False):
+            return None
+        from live_speakers import SpeakerTracker
+
+        high = getattr(self.settings, "voiceprint_high_threshold", None)
+        low = getattr(self.settings, "voiceprint_low_threshold", None)
+        return SpeakerTracker(
+            engine.embed,
+            profiles=list(profiles),
+            high=0.5 if high is None else float(high),
+            low=0.35 if low is None else float(low),
+        )
 
     def _ensure_vad_factory(self) -> Any:
         with self._vad_lock:
@@ -252,7 +441,7 @@ class LiveService:
             return self._vad_factory
 
     # -- sessions --------------------------------------------------------
-    def create(self, owner: str) -> dict[str, Any]:
+    def create(self, owner: str, ctx: Any = None) -> dict[str, Any]:
         self.warm_up_async()
         with self._sessions_lock:
             active = [
@@ -263,11 +452,15 @@ class LiveService:
             if len(active) >= MAX_SESSIONS_PER_USER:
                 raise HTTPException(status_code=409, detail="live_session_limit")
         try:
+            tracker = self.new_tracker(
+                self.load_profiles(ctx) if ctx is not None else ()
+            )
             item = _LiveSession(
                 owner,
                 self._ensure_vad_factory(),
                 self._engine.transcribe,
                 self._partial_engine.transcribe,
+                tracker,
             )
         except Exception:  # noqa: BLE001 - VAD/model missing: only this feature
             _LOG.exception("live transcription session could not start")
@@ -335,7 +528,7 @@ def build_router(service: LiveService) -> APIRouter:
 
     @router.post("", status_code=201)
     def create(ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
-        return service.create(ctx.user_id)
+        return service.create(ctx.user_id, ctx)
 
     @router.post("/{live_id}/pcm")
     async def feed_pcm(

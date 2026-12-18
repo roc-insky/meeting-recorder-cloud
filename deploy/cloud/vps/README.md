@@ -122,6 +122,29 @@ draft is replaced by the finalized `small` text. Set
 `medium`/`large-v3` need more RAM and CPU and are not practical for live drafts
 on this class of VPS.
 
+### Who is speaking
+
+With the live wheels installed, every finalized sentence also gets a voiceprint
+(3D-Speaker ERes2Net, about 116 MB, downloaded into `CLOUD_MODEL_CACHE` on the
+first warm-up, one extra CPU thread per sentence). Sentences are clustered per
+recording into `发言人A`, `发言人B`, ...; a voice that matches one of the
+caller's registered voiceprints (`CLOUD_VOICEPRINT_HIGH_THRESHOLD` /
+`CLOUD_VOICEPRINT_LOW_THRESHOLD`, defaults 0.5 / 0.35) shows that name instead,
+and a match between the two thresholds is marked "疑似". Registered voiceprints
+are only compared when they were enrolled with the same model identity, so
+profiles enrolled by another model are ignored and the letter labels are used.
+If the voiceprint model cannot be loaded the live text still works, just
+without speaker labels. Set `CLOUD_LIVE_SPEAKERS=0` to turn the labels off.
+Registering a voiceprint also works without the background worker: while live
+speakers are on and `CLOUD_VOICEPRINT_KEY` is set, the API process itself
+enrols waiting voiceprint tasks (and only those; it never touches transcript
+tasks) using the same voiceprint model, so the stored profile is directly
+comparable with live sentences. It needs `ffmpeg` on the host (already required
+for playback) and at least 10 s of speech in the sample. If the model cannot be
+loaded the enrolment fails with a fixed error code instead of hanging.
+The service needs the repository's root modules (`live.py`, `diarize.py`,
+`live_speakers.py`) next to `cloud/`, as it already does for `live.py`.
+
 The health endpoint keeps `model: false` because the background worker remains
 disabled; live transcription is independent of it.
 

@@ -8,6 +8,7 @@ import { ChunkBuffer } from "./buffer.mjs";
 import { RecordingSession } from "./recording.mjs";
 import { UploadPump, createHttpTransport } from "./upload.mjs";
 import { createCloudSession } from "./session.mjs";
+import { addLiveSentence } from "./live-lines.mjs";
 
 const LEASE_HEADER = "X-Capture-Lease";
 const HEARTBEAT_MS = 40000;
@@ -37,7 +38,7 @@ function el(doc, tag, props = {}) {
 
 // 一条定稿：li 里放可点击的按钮（点击把时间写进右侧标注）。
 // 注意按钮必须真正 append 到 li 里；el() 只认 className/text/attrs，不处理 children。
-export function buildLiveItem(doc, text, startMs) {
+export function buildLiveItem(doc, text, startMs, speaker = null) {
   // 按钮是两列网格（时间 | 文本）：文字必须拆成两个子元素，
   // 否则整段文字成为唯一的网格项，被挤进 44px 的时间列里竖成一条细线。
   // 两个子元素之间保留一个空格文本节点（网格不渲染它），textContent 仍是 "[00:06] 句子"。
@@ -51,11 +52,23 @@ export function buildLiveItem(doc, text, startMs) {
       title: "点击把这句的会议时间填入右侧标注",
     },
   });
+  const label = speaker && speaker.label ? speaker.label : "";
   button.append(
     el(doc, "span", { className: "recorder-live-time", text: "[" + clock(startMs / 1000) + "]" }),
     doc.createTextNode(" "),
-    el(doc, "span", { className: "recorder-live-text", text }),
   );
+  const body = el(doc, "span", { className: "recorder-live-body" });
+  if (label) {
+    body.append(
+      el(doc, "span", {
+        className: "recorder-live-speaker",
+        text: "[" + label + (speaker.suspect ? "·疑似" : "") + "]",
+      }),
+      doc.createTextNode(": "),
+    );
+  }
+  body.append(el(doc, "span", { className: "recorder-live-text", text }));
+  button.append(body);
   const li = el(doc, "li");
   li.append(button);
   return li;
@@ -213,10 +226,12 @@ export function mountRecorder(root, options = {}) {
   let livePartialLi = null;
   let liveFinalStartMs = -1; // 最近一条定稿的起点：更早的迟到草稿直接丢弃
   let liveFinals = []; // 本场已定稿的句子 {start_ms, text}：结束录音后随会议一起保存
+  let liveLines = []; // 中栏卡片里显示的行：同一个人连续说话合并成一行，单行最长 10 秒
+  let liveLastLi = null; // 最后一行对应的 li：同一个人接着说时原地更新
   let liveSavedCount = 0; // 已经成功存到云端的句子数；后面又多出句子才需要再存一次
   let liveSaveFailure = ""; // 保存失败的说明：收尾阶段改写说明行时不能把它盖掉
 
-  function setLivePartial(text, startMs) {
+  function setLivePartial(text, startMs, speaker) {
     if (!livePartialLi) {
       livePartialLi = el(doc, "li", { className: "recorder-live-pending" });
       liveList.append(livePartialLi);
@@ -245,8 +260,19 @@ export function mountRecorder(root, options = {}) {
       }
       clearLivePartial();
       liveFinalStartMs = Math.max(liveFinalStartMs, startMs);
-      liveFinals.push({ start_ms: startMs, text: item.text });
-      liveList.append(buildLiveItem(doc, item.text, startMs));
+      const sentence = { start_ms: startMs, text: item.text };
+      if (typeof item.speaker_id === "string" && item.speaker_id && typeof item.speaker_label === "string" && item.speaker_label) {
+        // 声纹给出的说话人：保存时随句子一起上传，会后稿/历史记录里按人展示。
+        sentence.speaker_key = item.speaker_id.slice(0, 64);
+        sentence.speaker_label = item.speaker_label.slice(0, 200);
+        if (item.speaker_suspect === true) sentence.speaker_suspect = true;
+      }
+      liveFinals.push(sentence);
+      const { line, merged } = addLiveSentence(liveLines, sentence);
+      const li = buildLiveItem(doc, line.text, line.start_ms, line.speaker_label ? { label: line.speaker_label, suspect: line.speaker_suspect } : null);
+      if (merged && liveLastLi) liveLastLi.replaceWith(li);
+      else liveList.append(li);
+      liveLastLi = li;
       added = true;
     }
     if (added) liveList.lastElementChild?.scrollIntoView?.({ block: "nearest" });
@@ -459,6 +485,8 @@ export function mountRecorder(root, options = {}) {
     clearLivePartial();
     liveFinalStartMs = -1;
     liveFinals = [];
+    liveLines = [];
+    liveLastLi = null;
     liveSavedCount = 0;
     liveSaveFailure = "";
     note.textContent = "";

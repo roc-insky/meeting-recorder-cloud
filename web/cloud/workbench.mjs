@@ -8,6 +8,7 @@
 // Node 22 / evergreen browser compatible: DOM, fetch, AbortController only.
 
 import { createCloudSession } from "./session.mjs";
+import { joinSentences } from "./live-lines.mjs";
 import { createAccountLogoutButton, renderMemberAccount } from "./account.mjs";
 import { LOGIN_PATH, renderLoginGate } from "./gate.mjs";
 
@@ -55,7 +56,11 @@ function joinTurnText(left, right) {
 // Fold the recognizer's fine-grained segments into conversation turns: one
 // entry per uninterrupted stretch of a single speaker. Display-only; the
 // stored segments are never changed.
-export function groupTurns(segments) {
+//
+// `punctuate` is for live drafts: every sentence is one VAD piece without
+// punctuation between pieces, so a speaker's contiguous sentences are joined
+// with punctuation and no silence limit; sentences with no speaker stay apart.
+export function groupTurns(segments, { punctuate = false } = {}) {
   const ordered = (Array.isArray(segments) ? segments : [])
     .filter((segment) => segment && typeof segment === "object" && Number.isFinite(Number(segment.start_ms)))
     .map((segment, index) => ({ segment, index }))
@@ -69,9 +74,12 @@ export function groupTurns(segments) {
     const rawEnd = Number(segment.end_ms);
     const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start;
     const speaker = segment.speaker_id || null;
-    if (current && current.speaker_id === speaker && start - current.end_ms <= TURN_MAX_GAP_MS) {
+    const joinable = punctuate
+      ? speaker !== null
+      : start - (current ? current.end_ms : 0) <= TURN_MAX_GAP_MS;
+    if (current && current.speaker_id === speaker && joinable) {
       current.end_ms = Math.max(current.end_ms, end);
-      current.text = joinTurnText(current.text, text);
+      current.text = punctuate ? joinSentences(current.text, text) : joinTurnText(current.text, text);
       current.segments.push(segment);
     } else {
       current = { speaker_id: speaker, start_ms: start, end_ms: end, text, segments: [segment] };
@@ -822,7 +830,9 @@ function buildTranscriptPanel(doc, state) {
       "aria-label": "文字稿内容",
     },
   });
-  const segments = groupTurns(transcript.segments);
+  // 实时稿：每条识别结果之间没有标点，按人合并并补上标点；发言人显示成 [发言人A]。
+  const isLiveDraft = Array.isArray(transcript.warnings) && transcript.warnings.includes("live_transcript");
+  const segments = groupTurns(transcript.segments, { punctuate: isLiveDraft });
   if (segments.length === 0) {
     scroller.append(
       el(doc, "p", {
@@ -868,7 +878,9 @@ function buildTranscriptPanel(doc, state) {
       const body = el(doc, "div", { className: "segment-body" });
       const heading = el(doc, "p", { className: "segment-heading" });
       if (speaker) {
-        heading.append(el(doc, "span", { className: "speaker", text: speaker.label }));
+        heading.append(
+          el(doc, "span", { className: "speaker", text: isLiveDraft ? "[" + speaker.label + "]" : speaker.label }),
+        );
         if (speaker.suspect) {
           heading.append(el(doc, "span", { className: "badge badge--suspect", text: "疑似" }));
         }

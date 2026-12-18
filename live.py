@@ -256,7 +256,12 @@ class LiveTranscriber:
                 segs = transcribe.filter_segments(self._fn(samples))
                 text = join_texts(s["text"] for s in segs)
                 if text and not self._abandoned:
-                    self._sink.write(start_s, text)
+                    # 想要这句音频的 sink（实时说话人区分）用 write_audio，否则照旧 write。
+                    write_audio = getattr(self._sink, "write_audio", None)
+                    if callable(write_audio):
+                        write_audio(start_s, text, samples)
+                    else:
+                        self._sink.write(start_s, text)
             except Exception as e:  # noqa: BLE001 实时转写出错绝不能影响录音
                 _warn(self._stderr, f"警告：实时转写出错，已跳过一句（{e}）")
             if self._abandoned:

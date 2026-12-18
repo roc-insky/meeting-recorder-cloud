@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -78,6 +79,7 @@ def process_once(
     context: AuthContext | None = None,
     voiceprint_processor: Callable[..., bool] | None = None,
     contextual_processor: bool = False,
+    kinds: Sequence[str] | None = None,
 ) -> bool:
     """Claim at most one task, run the processor, publish or record failure.
 
@@ -95,7 +97,7 @@ def process_once(
     worker's session, so speaker rows it stages are flushed and published by
     the same transaction.
     """
-    claimed = claim_task(worker_id, now, db=db, settings=settings)
+    claimed = claim_task(worker_id, now, db=db, settings=settings, kinds=kinds)
     if claimed is None:
         observability.emit_metric("task_queue", 1, {"outcome": "empty"})
         return False

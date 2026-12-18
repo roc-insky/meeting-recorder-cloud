@@ -1502,11 +1502,19 @@ async function mockRecordingBackend(page, options = {}) {
       pcmServed = true;
       await json(route, {
         model_state: "ready",
-        texts: [
-          { text: "第一句", start_s: 1.2 },
-          { text: "第二句", start_s: 3 },
-          { text: "草稿不保存", start_s: 5, partial: true },
-        ],
+        texts: options.speakerTexts
+          ? [
+              { text: "测试一下", start_s: 1, speaker_id: "live-1", speaker_label: "发言人A", speaker_suspect: false },
+              { text: "有没有新的", start_s: 4, speaker_id: "live-1", speaker_label: "发言人A", speaker_suspect: false },
+              { text: "好的", start_s: 6, speaker_id: "live-2", speaker_label: "发言人B", speaker_suspect: false },
+              { text: "我找你问个问题", start_s: 8, speaker_id: "live-1", speaker_label: "发言人A", speaker_suspect: false },
+              { text: "还是这个人", start_s: 19, speaker_id: "live-1", speaker_label: "发言人A", speaker_suspect: false },
+            ]
+          : [
+              { text: "第一句", start_s: 1.2 },
+              { text: "第二句", start_s: 3 },
+              { text: "草稿不保存", start_s: 5, partial: true },
+            ],
       });
     } else if (/\/live\/live-1\/finish$/.test(path)) {
       calls.finishStarted = true;
@@ -1587,6 +1595,64 @@ test("stopping a recording saves the finalized live sentences with the meeting",
   await expect(page.getByTestId("recorder-live-note")).not.toContainText("不保存");
   await expect.poll(() => calls.taskFinal).toBe(1);
   await expect.poll(() => calls.refreshes).toBeGreaterThan(0);
+});
+
+test("live lines are split per speaker, one line at most 10 s, and speakers are saved", async ({ page }) => {
+  await mockApi(page, {
+    capabilities: { live_transcription: true, live_path: "/api/cloud/live" },
+    meetings: [makeMeeting(), makeMeeting({ id: "m-new", title: "新会议", mode: "mic", current_transcript_id: null })],
+    transcripts: { m1: [makeTranscript()] },
+  });
+  const calls = await mockRecordingBackend(page, { speakerTexts: true });
+  await openWorkbench(page);
+  await page.getByTestId("recorder-live").check();
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-live-item")).toHaveCount(4, { timeout: 20_000 });
+  const lines = await page.getByTestId("recorder-live-item").allTextContents();
+  expect(lines).toEqual([
+    "[00:01] [发言人A]: 测试一下，有没有新的",
+    "[00:06] [发言人B]: 好的",
+    "[00:08] [发言人A]: 我找你问个问题",
+    "[00:19] [发言人A]: 还是这个人",
+  ]);
+  await page.getByTestId("recorder-toggle").click();
+  await expect(page.getByTestId("recorder-toggle")).toHaveText("开始录音", { timeout: 20_000 });
+  await expect.poll(() => calls.liveSaves.length).toBeGreaterThan(0);
+  const last = calls.liveSaves[calls.liveSaves.length - 1];
+  expect(last.segments[0]).toEqual({ start_ms: 1000, text: "测试一下", speaker_key: "live-1", speaker_label: "发言人A" });
+  expect(last.segments[2].speaker_key).toBe("live-2");
+});
+
+test("a live draft is shown as [发言人] lines merged per speaker with punctuation", async ({ page }) => {
+  const segs = [
+    { id: "a", start_ms: 0, end_ms: 4000, text: "测试一下", speaker_id: "s1" },
+    { id: "b", start_ms: 4000, end_ms: 9000, text: "有没有新的？", speaker_id: "s1" },
+    { id: "c", start_ms: 9000, end_ms: 20000, text: "好的", speaker_id: "s2" },
+    { id: "d", start_ms: 20000, end_ms: 40000, text: "我问个问题", speaker_id: "s1" },
+  ];
+  await mockApi(page, {
+    transcripts: {
+      m1: [
+        makeTranscript({
+          id: "t2",
+          status: "complete",
+          warnings: ["live_transcript"],
+          segments: segs,
+          speakers: [
+            { id: "s1", label: "发言人A", suspect: false },
+            { id: "s2", label: "发言人B", suspect: false },
+          ],
+        }),
+      ],
+      m2: [],
+    },
+  });
+  await openWorkbench(page);
+  const turns = page.getByTestId("transcript-segment");
+  await expect(turns).toHaveCount(3);
+  await expect(turns.nth(0).locator(".speaker")).toHaveText("[发言人A]");
+  await expect(turns.nth(0).locator(".segment-text")).toHaveText("测试一下，有没有新的？");
+  await expect(turns.nth(1).locator(".speaker")).toHaveText("[发言人B]");
 });
 
 test("a recording without live text saves no live transcript", async ({ page }) => {

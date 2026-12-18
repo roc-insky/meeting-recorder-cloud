@@ -82,6 +82,10 @@ class Settings(BaseModel):
     #: faster-whisper model name or a local model directory for finalized
     #: utterances. Quality matters more than latency here.
     live_model: str = "small"
+    #: Label who is speaking in live transcription (voiceprint per sentence).
+    #: Needs the live wheels plus the 3D-Speaker model; failures only turn the
+    #: labels off, never the live text.
+    live_speakers: bool = True
     #: Smaller/faster model for in-progress drafts. Empty means use live_model.
     #: Drafts are replaced by the finalized small-model text.
     live_partial_model: str = "base"
@@ -367,6 +371,7 @@ class Settings(BaseModel):
             live_transcription=_env_bool(
                 env.get("CLOUD_LIVE_TRANSCRIPTION"), default=False
             ),
+            live_speakers=_env_bool(env.get("CLOUD_LIVE_SPEAKERS"), default=True),
             live_model=env.get("CLOUD_LIVE_MODEL", "small"),
             live_partial_model=env.get("CLOUD_LIVE_PARTIAL_MODEL", "base"),
             live_cpu_threads=int(env.get("CLOUD_LIVE_CPU_THREADS", "2")),

@@ -69,3 +69,28 @@ test("segmentIndexForOffset works on turns: inside, in a gap, before and after",
   assert.equal(segmentIndexForOffset(turns, 9500), 1);
   assert.equal(segmentIndexForOffset(turns, 99999), 1);
 });
+
+test("punctuate mode joins one speaker's sentences with punctuation and never merges unknown speakers", () => {
+  const turns = groupTurns(
+    [seg(0, 1000, "a", "测试一下"), seg(1000, 2000, "a", "有没有新的？"), seg(2000, 3000, "a", "好的"), seg(3000, 4000, "b", "对")],
+    { punctuate: true },
+  );
+  assert.deepEqual(
+    turns.map((turn) => [turn.speaker_id, turn.text]),
+    [
+      ["a", "测试一下，有没有新的？好的"],
+      ["b", "对"],
+    ],
+  );
+  const unknown = groupTurns([seg(0, 1000, null, "甲"), seg(1000, 2000, null, "乙")], { punctuate: true });
+  assert.equal(unknown.length, 2);
+});
+
+test("a long speaker turn is not split at 10 seconds in punctuate mode", () => {
+  const turns = groupTurns(
+    [seg(0, 4000, "a", "一"), seg(4000, 8000, "a", "二"), seg(8000, 12000, "a", "三"), seg(12000, 16000, "a", "四")],
+    { punctuate: true },
+  );
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].text, "一，二，三，四");
+});

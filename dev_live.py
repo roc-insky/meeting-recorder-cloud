@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 import common
 import live
+import live_speakers
 import transcribe
 from cloud.auth import AuthContext, require_csrf
 
@@ -58,18 +59,33 @@ def warm_up_async() -> None:
 
 
 class _Collector:
-    def __init__(self):
+    def __init__(self, tracker: "live_speakers.SpeakerTracker | None" = None):
         self._lock = threading.Lock()
         self._items: list[dict] = []
+        self._tracker = tracker
 
     def write(self, start_s: float, text: str) -> None:
         self._append(start_s, text, partial=False)
 
+    def write_audio(self, start_s: float, text: str, samples) -> None:  # noqa: ANN001
+        """定稿句子：带上这句话的音频，按声纹判断是谁说的（失败就只出文字）。"""
+        speaker = None
+        if self._tracker is not None:
+            try:
+                speaker = self._tracker.identify(samples)
+            except Exception:  # noqa: BLE001 声纹出错绝不能丢掉转写文字
+                speaker = None
+        self._append(start_s, text, partial=False, speaker=speaker)
+
     def write_partial(self, start_s: float, text: str) -> None:
         self._append(start_s, text, partial=True)
 
-    def _append(self, start_s: float, text: str, *, partial: bool) -> None:
+    def _append(
+        self, start_s: float, text: str, *, partial: bool, speaker: dict | None = None
+    ) -> None:
         item = {"start_s": round(float(start_s), 2), "text": text, "partial": partial}
+        if speaker:
+            item.update(speaker)
         with self._lock:
             if partial:
                 # 草稿只保留最新一条：同一次响应里不必带上同一句话的一串旧版本。
@@ -82,10 +98,38 @@ class _Collector:
         return items
 
 
+def _build_tracker(ctx: AuthContext) -> "live_speakers.SpeakerTracker | None":
+    """每个实时会话一个说话人跟踪器：声纹向量用与登记相同的开发提取器，
+    并带上当前用户已登记的声纹，匹配上就直接显示登记的名字。失败返回 None。"""
+    try:
+        import dev_worker
+        from cloud import voiceprints
+
+        _extractor, weights = dev_worker.DevVoiceprintExtractor._load()
+        metadata = dev_worker.DevVoiceprintExtractor._metadata(weights)
+        adapter = dev_worker.DevWhisperAdapter()
+        try:
+            profiles = [
+                (item.name, item.embedding.vector)
+                for item in voiceprints.load_compatible_profiles(ctx, metadata)
+            ]
+        except Exception:  # noqa: BLE001 没登记/解密失败：只是不显示登记名
+            profiles = []
+        settings = ctx.settings
+        return live_speakers.SpeakerTracker(
+            lambda samples: adapter.embed(samples).vector,
+            profiles=profiles,
+            high=float(getattr(settings, "voiceprint_high_threshold", 0.5)),
+            low=float(getattr(settings, "voiceprint_low_threshold", 0.35)),
+        )
+    except Exception:  # noqa: BLE001 声纹模型缺失：实时转写照常，只是不分人
+        return None
+
+
 class _Live:
-    def __init__(self, owner: str):
+    def __init__(self, owner: str, tracker: "live_speakers.SpeakerTracker | None" = None):
         self.owner = owner
-        self.collector = _Collector()
+        self.collector = _Collector(tracker)
         self.lock = threading.Lock()
         self.finished = False
         self.created = time.time()
@@ -125,7 +169,7 @@ def create(ctx: AuthContext = Depends(require_csrf)) -> dict:
         if len(mine) >= MAX_SESSIONS_PER_USER:
             raise HTTPException(status_code=409, detail="live_session_limit")
     try:
-        item = _Live(ctx.user_id)
+        item = _Live(ctx.user_id, _build_tracker(ctx))
     except Exception as exc:  # noqa: BLE001 VAD 模型缺失等：只影响实时转写
         raise HTTPException(status_code=503, detail=f"live_unavailable: {exc}") from exc
     live_id = uuid4().hex
